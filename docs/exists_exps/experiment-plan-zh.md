@@ -419,7 +419,7 @@ E1/E2 两个都报，互相印证：饱和时在途时间会抬升，在途 task
 | 7 | `nes-query-optimizer/include/Placement/PlacementInput.hpp` | `NodePayment` 增 `claimedOperators`（或单独 PaymentRecord 列表） | A3 | P0 | **已完成** |
 | 8 | `nes-frontend/src/Statements/StatementHandler.cpp` | 把 `statement.id` 传给 `optimizeWithPayments` | C1/C2 | P0 | **已完成** |
 | 9 | `nes-single-node-worker`、`nes-configurations` | 启动/收尾 sidecar；YAML 配置项 | 全部 | P0 | **已完成** |
-| 10 | `scripts/experiments/`（新增） | 拓扑/负载生成、tc 整形、eBPF sidecar、汇总、画图 | E1/E2/E5/A4 | P0 | 5–7 d |
+| 10 | `scripts/experiments/`（新增） | 拓扑生成、tc 整形、网络 sidecar（`ss` 版）、spool 汇总 | E1/E2/E5/A4 | P0 | **已完成**（画图待补） |
 | 11 | `docs/` | 本文档 + 运行手册 | — | P1 | 1 d |
 
 合计约 **2–3 周**（1 人）。其中 1–9 是模块本体（约 1 周），10 是实验脚手架（约 1 周）。
@@ -536,7 +536,22 @@ docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD:$PWD" \
 
 当前结果：**44/44**（16 metrics + 2 runtime + 20 `MGPAPlacementTest` + 6 `PlacementMetricsTest`/配置解析）；`PipeliningPhaseFanOutTest` 9/9、前端 20/20、引擎回归 40/40 均无回归。另外做了一次**进程级冒烟**：用 `--worker.experiment_metrics.*` 启动 worker，`node.jsonl` 里出现 `nodeId:5` 的那条记录，六个固定文件都创建成功。
 
-### 8.3 下一步
+### 8.3 实验脚手架（`scripts/experiments/`）
+
+| 脚本 | 作用 | 覆盖实验 |
+|---|---|---|
+| `generate_topology.py` | 生成拓扑 YAML：STABLE/TEMPORARY 节点、逐边带宽、`optimizer.experiment_metrics` | E1/E2/C1/C2 |
+| `shape_links.sh` | 在 worker 容器内用 `tc`/`netem` 整形，让模型里的慢链路真的慢 | E2 |
+| `net_bytes_sidecar.py` | 采样 `ss -tin`，按对端聚合字节数并写 `net.jsonl`（R5） | E5 |
+| `summarize_spool.py` | 把 `<spool>/<node>/*.jsonl` 聚合成 task / pipeline / placement / payment / loss 汇总 | 全部 |
+
+`README.md` 里有完整的运行步骤（生成拓扑 → 启动 worker → 整形 → 跑查询 → 采网络 → 汇总）和 spool 文件说明。
+
+**测试**：21 个纯 Python 用例（`python3 -m unittest discover -s scripts/experiments/tests`），覆盖拓扑渲染与参数校验、百分位聚合、`ss` 解析、对端映射、增量换算、落盘。`scripts/check_preamble.py` 通过。
+
+**已知缺口**：网络采集是 per-socket 的 `ss` 版本而非 eBPF，看不到未建立 TCP 连接的流量；还没有画图脚本（汇总 JSON 直接喂给分析 notebook）。
+
+### 8.4 下一步
 
 1. ~~`QueryEngine` 接线（改造清单 #2）~~ 已完成；
 2. ~~`PipeliningPhase` → `RunningQueryPlanNode` 的 `operatorIds`（#3、#4）~~ 已完成；
@@ -544,4 +559,4 @@ docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD:$PWD" \
 4. ~~支付循环的每算子 money（#6、#7）~~ 已完成；
 5. ~~worker / coordinator 启动 sidecar 与 YAML 配置（#9）~~ 已完成。
 
-改造清单 1–9 已全部落地；剩下 #10（`scripts/experiments/` 脚手架：拓扑/负载生成、tc 整形、eBPF 网络 sidecar、汇总与画图）和 #11（运行手册）。
+改造清单 1–10 已落地（#10 的画图脚本除外）；运行手册见 `scripts/experiments/README.md`，剩下的只有画图/分析与真实实验的执行。
