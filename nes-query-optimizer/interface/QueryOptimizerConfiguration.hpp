@@ -19,8 +19,8 @@
 #include <Configurations/InstantiatedConfigValue.hpp>
 #include <Schema/Schema.hpp>
 #include <Schema/SchemaFwd.hpp>
-#include <QueryOptimizerNetworkConfiguration.hpp>
 #include <Util/WorkerResources.hpp>
+#include <QueryOptimizerNetworkConfiguration.hpp>
 
 namespace NES
 {
@@ -32,6 +32,12 @@ enum class StreamJoinStrategy : uint8_t
     OPTIMIZER_CHOOSES
 };
 
+enum class OperatorPlacementStrategy : uint8_t
+{
+    DISTANCE_ILP,
+    MGPA
+};
+
 struct QueryOptimizerConfiguration
 {
     static Schema<QualifiedErasedConfigField, Ordered> getConfigSchema();
@@ -40,22 +46,40 @@ struct QueryOptimizerConfiguration
 
     QueryOptimizerConfiguration(
         StreamJoinStrategy joinStrategy,
-        QueryOptimizerNetworkConfiguration network,
+        OperatorPlacementStrategy placementStrategy,
+        Weight beta,
         ComputeCapacity operatorComputeDemand,
-        MemoryCapacity operatorMemoryDemand)
+        MemoryCapacity operatorMemoryDemand,
+        Coefficient alphaBar,
+        Coefficient bidStep,
+        QueryOptimizerNetworkConfiguration network)
         : joinStrategy(joinStrategy)
-        , network(network)
+        , placementStrategy(placementStrategy)
+        , beta(beta)
         , operatorComputeDemand(operatorComputeDemand)
         , operatorMemoryDemand(operatorMemoryDemand)
+        , alphaBar(alphaBar)
+        , bidStep(bidStep)
+        , network(network)
     {
     }
 
     StreamJoinStrategy joinStrategy;
-    QueryOptimizerNetworkConfiguration network;
+    OperatorPlacementStrategy placementStrategy;
+
+    /// Weight between locality (beta) and compute cost (1 - beta) in the placement evaluation.
+    Weight beta;
 
     /// Uniform compute demand F_o and memory demand M_o of every operator placed by the optimizer.
     ComputeCapacity operatorComputeDemand;
     MemoryCapacity operatorMemoryDemand;
+
+    /// Critical-value payment grid: bids are {0, bidStep, ..., alphaBar}. alphaBar must be non-negative and bidStep
+    /// must be positive.
+    Coefficient alphaBar;
+    Coefficient bidStep;
+
+    QueryOptimizerNetworkConfiguration network;
 
     static QueryOptimizerConfiguration fromConfig(const InstantiatedConfig& config);
 };

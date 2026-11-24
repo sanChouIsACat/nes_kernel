@@ -55,6 +55,7 @@ public:
     [[nodiscard]] std::expected<LocalQueryStatusSnapshot, Exception> status(QueryId) const override;
     [[nodiscard]] std::expected<WorkerStatus, Exception> workerStatus(std::chrono::system_clock::time_point after) const override;
     [[nodiscard]] std::expected<VersionInfo, Exception> version() const override;
+    std::expected<void, Exception> notifyPayment(const PaymentNotification& notification) const override;
 
 private:
     std::unique_ptr<detail::Channel> channel;

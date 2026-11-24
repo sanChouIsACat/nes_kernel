@@ -14,6 +14,7 @@
 
 #include <string>
 #include <Identifiers/Identifiers.hpp>
+#include <Placement/PlacementInput.hpp>
 #include <QueryManager/GRPCQuerySubmissionBackend.hpp>
 #include <Util/Logger/LogLevel.hpp>
 #include <Util/Logger/impl/NesLogger.hpp>
@@ -40,6 +41,11 @@ class OldWorkerService final : public WorkerRPCService::Service
 class ConfiguredWorkerService final : public WorkerRPCService::Service
 {
 public:
+    bool paymentReceived = false;
+    double totalPayment = 0.0;
+    double unitReward = 0.0;
+    uint64_t allocatedCompute = 0;
+
     grpc::Status RequestWorkerConfig(grpc::ServerContext*, const google::protobuf::Empty*, WorkerConfigReply* response) override
     {
         response->set_data_address("data:9090");
@@ -47,6 +53,15 @@ public:
         response->set_compute_capacity(1234);
         response->set_memory_capacity(5678);
         response->set_energy_coefficient(0.25);
+        return grpc::Status::OK;
+    }
+
+    grpc::Status NotifyPayment(grpc::ServerContext*, const NotifyPaymentRequest* request, google::protobuf::Empty*) override
+    {
+        paymentReceived = true;
+        totalPayment = request->total_payment();
+        unitReward = request->unit_reward();
+        allocatedCompute = request->allocated_compute();
         return grpc::Status::OK;
     }
 };
@@ -129,6 +144,63 @@ TEST_F(GRPCQuerySubmissionBackendTest, VersionOnOldWorkerReportsNotImplemented)
 
     const auto backend = backendFor(fmt::format("127.0.0.1:{}", port));
     const auto result = backend.version();
+
+    ASSERT_FALSE(result.has_value());
+    EXPECT_EQ(result.error().code(), ErrorCode::NotImplemented);
+
+    server->Shutdown();
+    server->Wait();
+}
+
+TEST_F(GRPCQuerySubmissionBackendTest, PaymentIsSentToWorker)
+{
+    ConfiguredWorkerService service;
+    int port = 0;
+    grpc::ServerBuilder builder;
+    builder.AddListeningPort("127.0.0.1:0", grpc::InsecureServerCredentials(), &port);
+    builder.RegisterService(&service);
+    const auto server = builder.BuildAndStart();
+    ASSERT_NE(server, nullptr);
+
+    const auto backend = backendFor(fmt::format("127.0.0.1:{}", port));
+    const auto result = backend.notifyPayment(
+        PaymentNotification{
+            .queryId = DistributedQueryId("payment-test"),
+            .payment = NodePayment{
+                .worker = Host{fmt::format("127.0.0.1:{}", port)},
+                .total = Payment{0.9},
+                .unit = UnitReward{0.9},
+                .allocatedCompute = ComputeCapacity{1}}});
+
+    ASSERT_TRUE(result.has_value()) << result.error().what();
+    EXPECT_TRUE(service.paymentReceived);
+    EXPECT_NEAR(service.totalPayment, 0.9, 1e-9);
+    EXPECT_NEAR(service.unitReward, 0.9, 1e-9);
+    EXPECT_EQ(service.allocatedCompute, 1U);
+
+    server->Shutdown();
+    server->Wait();
+}
+
+TEST_F(GRPCQuerySubmissionBackendTest, PaymentOnOldWorkerReportsNotImplemented)
+{
+    OldWorkerService service;
+    int port = 0;
+    grpc::ServerBuilder builder;
+    builder.AddListeningPort("127.0.0.1:0", grpc::InsecureServerCredentials(), &port);
+    builder.RegisterService(&service);
+    const auto server = builder.BuildAndStart();
+    ASSERT_NE(server, nullptr);
+
+    const auto backend = backendFor(fmt::format("127.0.0.1:{}", port));
+    const auto result = backend.notifyPayment(
+        PaymentNotification{
+            .queryId = DistributedQueryId("payment-test"),
+            .payment = NodePayment{
+                .worker = Host{fmt::format("127.0.0.1:{}", port)},
+                .total = Payment{0.9},
+                .unit = UnitReward{0.9},
+                .allocatedCompute = ComputeCapacity{1}}});
 
     ASSERT_FALSE(result.has_value());
     EXPECT_EQ(result.error().code(), ErrorCode::NotImplemented);

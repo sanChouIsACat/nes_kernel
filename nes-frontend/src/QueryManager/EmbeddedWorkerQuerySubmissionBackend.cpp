@@ -231,6 +231,18 @@ std::expected<VersionInfo, Exception> EmbeddedWorkerQuerySubmissionBackend::vers
     return versionInfo(SingleNodeWorkerBinaryName);
 }
 
+std::expected<void, Exception> EmbeddedWorkerQuerySubmissionBackend::notifyPayment(const PaymentNotification& notification) const
+{
+    NES_INFO(
+        "Embedded worker {} received payment for query {}: total={}, unit={}, allocated_compute={}. No action is taken yet.",
+        notification.payment.worker,
+        notification.queryId,
+        notification.payment.total.getRawValue(),
+        notification.payment.unit.getRawValue(),
+        notification.payment.allocatedCompute);
+    return {};
+}
+
 BackendProvider createEmbeddedBackend(WorkerConfigResolver resolveWorkerConfiguration)
 {
     return [resolveWorkerConfiguration

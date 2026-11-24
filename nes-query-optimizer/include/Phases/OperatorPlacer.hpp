@@ -14,6 +14,7 @@
 
 #pragma once
 
+#include <Placement/PlacementInput.hpp>
 #include <Plans/LogicalPlan.hpp>
 #include <Sinks/SinkCatalog.hpp>
 #include <Sources/SourceCatalog.hpp>
@@ -24,6 +25,12 @@
 
 namespace NES
 {
+
+struct OperatorPlacementResult
+{
+    DistributedLogicalPlan plan;
+    PaymentLedger payments;
+};
 
 class OperatorPlacer
 {
@@ -38,6 +45,7 @@ public:
         , sinkCatalog(std::move(sinkCatalog))
         , workerCatalog(std::move(workerCatalog)) { };
 
+    [[nodiscard]] OperatorPlacementResult placeWithPayments(LogicalPlan plan) const;
     [[nodiscard]] DistributedLogicalPlan place(LogicalPlan plan) const;
 
 private:

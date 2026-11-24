@@ -22,6 +22,7 @@
 #include <vector>
 #include <Identifiers/Identifiers.hpp>
 #include <Listeners/QueryLog.hpp>
+#include <Placement/PlacementInput.hpp>
 #include <Plans/LogicalPlan.hpp>
 #include <Util/Pointers.hpp>
 #include <absl/functional/any_invocable.h>
@@ -38,6 +39,13 @@
 namespace NES
 {
 
+/// A payment message from the central controller to one worker. The worker currently acknowledges it without acting.
+struct PaymentNotification
+{
+    DistributedQueryId queryId;
+    NodePayment payment;
+};
+
 class QuerySubmissionBackend
 {
 public:
@@ -47,6 +55,9 @@ public:
     [[nodiscard]] virtual std::expected<LocalQueryStatusSnapshot, Exception> status(QueryId) const = 0;
     [[nodiscard]] virtual std::expected<WorkerStatus, Exception> workerStatus(std::chrono::system_clock::time_point after) const = 0;
     [[nodiscard]] virtual std::expected<VersionInfo, Exception> version() const = 0;
+    /// Sends the central controller's payment for one temporary worker. The worker currently acknowledges it without
+    /// acting.
+    virtual std::expected<void, Exception> notifyPayment(const PaymentNotification& notification) const = 0;
 };
 
 /// std::move_only_function is the C++23 equivalent but is not yet available in libc++19.
@@ -112,6 +123,9 @@ public:
     QueryManager(SharedPtr<WorkerCatalog> workerCatalog, BackendProvider provider);
     /// Compiles and starts the distributed query on all assigned workers. Blocks until the query state has advanced past Registered.
     [[nodiscard]] std::expected<DistributedQueryId, std::vector<Exception>> start(const DistributedLogicalPlan& plan);
+    /// Sends every payment in the ledger to its temporary worker. Called after start() so a query that failed to
+    /// start is never charged.
+    std::expected<void, std::vector<Exception>> notifyPayments(const DistributedQueryId& query, const PaymentLedger& payments);
     std::expected<void, std::vector<Exception>> stop(const DistributedQueryId& query);
     [[nodiscard]] std::expected<DistributedQueryStatusSnapshot, std::vector<Exception>> status(const DistributedQueryId& query) const;
     [[nodiscard]] std::vector<DistributedQueryId> getRunningQueries() const;

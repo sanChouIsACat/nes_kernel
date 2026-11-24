@@ -23,6 +23,7 @@
 #include <Plans/LogicalPlan.hpp>
 
 #include <Serialization/QueryPlanSerializationUtil.hpp>
+#include <Util/Logger/Logger.hpp>
 #include <cpptrace/basic.hpp>
 #include <cpptrace/from_current.hpp>
 #include <google/protobuf/empty.pb.h>
@@ -241,6 +242,17 @@ grpc::Status GRPCServer::RequestWorkerConfig(grpc::ServerContext* context, const
             return grpc::Status::OK;
         },
         context);
+}
+
+grpc::Status GRPCServer::NotifyPayment(grpc::ServerContext*, const NotifyPaymentRequest* request, google::protobuf::Empty*)
+{
+    NES_INFO(
+        "Received payment notification for query {}: total={}, unit={}, allocated_compute={}. No action is taken yet.",
+        QueryPlanSerializationUtil::deserializeQueryId(request->queryid()),
+        request->total_payment(),
+        request->unit_reward(),
+        request->allocated_compute());
+    return grpc::Status::OK;
 }
 
 }

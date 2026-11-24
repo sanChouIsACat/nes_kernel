@@ -42,6 +42,9 @@ public:
     grpc::Status
     RequestWorkerConfig(grpc::ServerContext* context, const google::protobuf::Empty* request, WorkerConfigReply* response) override;
 
+    grpc::Status
+    NotifyPayment(grpc::ServerContext* context, const NotifyPaymentRequest* request, google::protobuf::Empty* response) override;
+
     explicit GRPCServer(SingleNodeWorker&& delegate) : delegate(std::move(delegate)) { }
 
 private:

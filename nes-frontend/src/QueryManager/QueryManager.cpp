@@ -315,6 +315,29 @@ std::vector<DistributedQueryId> QueryManager::getRunningQueries() const
         | std::views::transform([](auto idAndStatus) { return idAndStatus->first; }) | std::ranges::to<std::vector>();
 }
 
+std::expected<void, std::vector<Exception>> QueryManager::notifyPayments(const DistributedQueryId& query, const PaymentLedger& payments)
+{
+    std::vector<Exception> exceptions;
+    for (const auto& payment : payments.payments())
+    {
+        if (!backends.contains(payment.worker))
+        {
+            exceptions.emplace_back(
+                UnknownException("Payment notification targets worker {} which is not part of the cluster", payment.worker));
+            continue;
+        }
+        if (auto result = backends.at(payment.worker).notifyPayment(PaymentNotification{query, payment}); !result)
+        {
+            exceptions.emplace_back(std::move(result.error()));
+        }
+    }
+    if (!exceptions.empty())
+    {
+        return std::unexpected(std::move(exceptions));
+    }
+    return {};
+}
+
 std::expected<void, std::vector<Exception>> QueryManager::stop(const DistributedQueryId& queryId)
 {
     auto queryResult = getQuery(queryId);

@@ -37,6 +37,7 @@
 #include <SQLQueryParser/StatementBinder.hpp>
 #include <Sinks/SinkCatalog.hpp>
 #include <Sources/SourceCatalog.hpp>
+#include <Util/Logger/Logger.hpp>
 #include <Util/Overloaded.hpp>
 #include <Util/PlanRenderer.hpp>
 #include <Util/Pointers.hpp>
@@ -393,22 +394,33 @@ std::expected<QueryStatementResult, Exception> QueryStatementHandler::operator()
 {
     CPPTRACE_TRY
     {
-        auto distributedPlan = queryOptimizer->optimize(statement.plan);
+        auto optimization = queryOptimizer->optimizeWithPayments(statement.plan);
+        auto distributedPlan = std::move(optimization.plan);
 
         if (statement.id)
         {
             distributedPlan.setQueryId(*statement.id);
         }
 
-        return queryManager->start(distributedPlan)
-            .transform([](DistributedQueryId distQueryId) { return QueryStatementResult{std::move(distQueryId)}; })
-            .transform_error(
-                [](auto vecOfErrors)
-                {
-                    return QueryStartFailed(
-                        "Could not start query: {}",
-                        fmt::join(std::views::transform(vecOfErrors, [](auto exception) { return exception.what(); }), ", "));
-                });
+        auto startResult = queryManager->start(distributedPlan);
+        if (!startResult)
+        {
+            return std::unexpected{QueryStartFailed(
+                "Could not start query: {}",
+                fmt::join(std::views::transform(startResult.error(), [](auto exception) { return exception.what(); }), ", "))};
+        }
+
+        /// Payment is an accounting side effect after the query is running. A notification failure is reported but
+        /// does not turn a successfully started query into a failure.
+        if (const auto notifyResult = queryManager->notifyPayments(*startResult, optimization.payments); !notifyResult)
+        {
+            NES_WARNING(
+                "Query {} started, but payment notification failed: {}",
+                *startResult,
+                fmt::join(std::views::transform(notifyResult.error(), [](auto exception) { return exception.what(); }), ", "));
+        }
+
+        return QueryStatementResult{*startResult};
     }
     CPPTRACE_CATCH(...)
     {

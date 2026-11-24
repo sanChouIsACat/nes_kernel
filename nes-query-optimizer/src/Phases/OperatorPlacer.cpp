@@ -15,6 +15,7 @@
 #include <Phases/OperatorPlacer.hpp>
 
 #include <Placement/BottomUpPlacement.hpp>
+#include <Placement/MGPAPlacement.hpp>
 #include <Placement/QueryDecomposition.hpp>
 #include <Plans/LogicalPlan.hpp>
 #include <Util/Pointers.hpp>
@@ -22,11 +23,26 @@
 
 namespace NES
 {
+OperatorPlacementResult OperatorPlacer::placeWithPayments(LogicalPlan plan) const
+{
+    PaymentLedger payments;
+    switch (defaultQueryOptimization.placementStrategy)
+    {
+        case OperatorPlacementStrategy::DISTANCE_ILP:
+            BottomUpOperatorPlacer(copyPtr(workerCatalog)).apply(plan);
+            break;
+        case OperatorPlacementStrategy::MGPA:
+            payments = MGPAOperatorPlacer(copyPtr(workerCatalog), defaultQueryOptimization).apply(plan).payments;
+            break;
+    }
+
+    auto distributedPlan = QueryDecomposer(copyPtr(workerCatalog), copyPtr(sourceCatalog), copyPtr(sinkCatalog))
+                               .decompose(plan, defaultQueryOptimization.network);
+    return OperatorPlacementResult{std::move(distributedPlan), std::move(payments)};
+}
+
 DistributedLogicalPlan OperatorPlacer::place(LogicalPlan plan) const
 {
-    BottomUpOperatorPlacer(copyPtr(workerCatalog)).apply(plan);
-
-    return QueryDecomposer(copyPtr(workerCatalog), copyPtr(sourceCatalog), copyPtr(sinkCatalog))
-        .decompose(plan, defaultQueryOptimization.network);
+    return placeWithPayments(std::move(plan)).plan;
 }
 }

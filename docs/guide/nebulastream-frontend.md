@@ -417,6 +417,24 @@ Workers also accept the placement fields used by the placement mechanism:
 `nes-cli` pulls these values from the running worker when it loads the topology (`RequestWorkerConfig`). If the worker
 is unreachable or was built before this RPC, the YAML values are used.
 
+**Placement and payment configuration**
+
+```yaml
+optimizer:
+  placement_strategy: MGPA   # or DISTANCE_ILP (default)
+  operator_compute_demand: 1 # F_o, uniform over all operators
+  operator_memory_demand: 0  # M_o, zero means no memory constraint
+  beta: 0.5                  # locality vs. compute cost, in [0, 1]
+  alpha_bar: 1.0             # upper bound of the critical-value bid grid
+  bid_step: 0.1              # grid step; must be positive
+```
+
+With `placement_strategy: MGPA`, the optimizer computes each temporary worker's critical-value payment `t_i` and the
+per-compute-unit reward `r_i = t_i / X_i`. After a query has started successfully, the frontend sends one
+`NotifyPayment` RPC per temporary worker with the query ID, `t_i`, `r_i`, and the allocated compute `X_i`. The worker
+currently only logs and acknowledges this notification; acting on it is left to a later step. Stable workers are not
+paid. `DISTANCE_ILP` produces no payments.
+
 **Example: Multiple Queries in Single Topology**
 
 ```yaml

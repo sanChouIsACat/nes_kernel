@@ -170,6 +170,37 @@ std::expected<VersionInfo, Exception> GRPCQuerySubmissionBackend::version() cons
     return VersionInfo{response.version()};
 }
 
+std::expected<void, Exception> GRPCQuerySubmissionBackend::notifyPayment(const PaymentNotification& notification) const
+{
+    grpc::ClientContext context;
+    NotifyPaymentRequest request;
+    *request.mutable_queryid() = QueryPlanSerializationUtil::serializeQueryId(QueryId::createDistributed(notification.queryId));
+    request.set_total_payment(notification.payment.total.getRawValue());
+    request.set_unit_reward(notification.payment.unit.getRawValue());
+    request.set_allocated_compute(notification.payment.allocatedCompute.getRawValue());
+    google::protobuf::Empty response;
+
+    const auto status = stub->NotifyPayment(&context, request, &response);
+    if (status.error_code() == grpc::StatusCode::UNIMPLEMENTED)
+    {
+        return std::unexpected(
+            NotImplemented("worker {} does not support the NotifyPayment RPC; it was built before this client", workerConfig.host));
+    }
+    if (!status.ok())
+    {
+        return std::unexpected(
+            UnknownException("Could not notify worker {} of its payment: {}", workerConfig.host, status.error_message()));
+    }
+    NES_DEBUG(
+        "Sent payment for query {} to worker {}: total={}, unit={}, allocated_compute={}",
+        notification.queryId,
+        workerConfig.host,
+        notification.payment.total.getRawValue(),
+        notification.payment.unit.getRawValue(),
+        notification.payment.allocatedCompute);
+    return {};
+}
+
 std::expected<WorkerConfig, Exception> GRPCQuerySubmissionBackend::config() const
 {
     grpc::ClientContext context;

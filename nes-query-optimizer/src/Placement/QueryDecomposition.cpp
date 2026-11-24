@@ -157,13 +157,18 @@ LogicalOperator createNetworkChannel(
     const NetworkTopology::NodeId& startNode,
     const NetworkTopology::NodeId& endNode)
 {
-    /// Ask the topology for a path of nodes that connects upstream and downstream, currently we use any of them
-    const auto paths = context.workerCatalog->getTopology().findPaths(startNode, endNode, NetworkTopology::Direction::Downstream);
+    /// Ask the topology for a path of nodes that connects upstream and downstream.
+    const auto& topology = context.workerCatalog->getTopology();
+    const auto paths = topology.findPaths(startNode, endNode, NetworkTopology::Direction::Downstream);
     if (paths.empty())
     {
         throw PlacementFailure("No path from {} to {} found", startNode, endNode);
     }
-    const auto path = paths.front().path;
+    /// Prefer a direct link: the placement models do not forward through intermediate workers. Falling back to the
+    /// first path keeps the distance-based ILP, which only requires reachability, working.
+    const auto downstream = topology.getDownstreamNodesOf(startNode);
+    const auto path
+        = std::ranges::contains(downstream, endNode) ? std::vector<NetworkTopology::NodeId>{startNode, endNode} : paths.front().path;
     INVARIANT(path.size() >= 2, "Path from {} to {} must contain at least 2 nodes", startNode, endNode);
 
     LogicalOperator currentOp = op;

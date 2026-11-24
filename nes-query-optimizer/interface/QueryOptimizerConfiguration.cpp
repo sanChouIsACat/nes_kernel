@@ -24,9 +24,9 @@
 #include <Schema/Schema.hpp>
 #include <Schema/SchemaFwd.hpp>
 #include <Util/Variant.hpp>
+#include <Util/WorkerResources.hpp>
 #include <ErrorHandling.hpp>
 #include <QueryOptimizerNetworkConfiguration.hpp>
-#include <Util/WorkerResources.hpp>
 
 namespace NES
 {
@@ -56,6 +56,44 @@ const ConfigField<StreamJoinStrategy> JOIN_STRATEGY{
     StreamJoinStrategy::OPTIMIZER_CHOOSES,
     "OPTIMIZER_CHOOSES"};
 
+const ConfigField<OperatorPlacementStrategy> PLACEMENT_STRATEGY{
+    Identifier::parse("placement_strategy"),
+    "Operator placement strategy [DISTANCE_ILP|MGPA].",
+    [](const ConfigLiteral& literal)
+    {
+        return tryGetOr<std::string>(literal, expectedType<std::string>())
+            .and_then(
+                [](std::string value) -> std::expected<OperatorPlacementStrategy, Exception>
+                {
+                    if (const auto parsed = EnumWrapper{value}.asEnum<OperatorPlacementStrategy>())
+                    {
+                        return *parsed;
+                    }
+                    return std::unexpected{InvalidConfigParameter("Invalid placement strategy, must be DISTANCE_ILP or MGPA: {}", value)};
+                });
+    },
+    OperatorPlacementStrategy::DISTANCE_ILP,
+    "DISTANCE_ILP"};
+
+const ConfigField<Weight> BETA{
+    Identifier::parse("beta"),
+    "Weight between locality and compute cost in the placement evaluation. Must be in [0, 1].",
+    [](const ConfigLiteral& literal)
+    {
+        return tryGetDoubleOrInt(literal, expectedType<double>())
+            .and_then(
+                [](double value) -> std::expected<Weight, Exception>
+                {
+                    if (value < 0.0 || value > 1.0)
+                    {
+                        return std::unexpected{InvalidConfigParameter("beta must be in [0, 1]: {}", value)};
+                    }
+                    return Weight{value};
+                });
+    },
+    Weight{0.5},
+    "0.5"};
+
 const ConfigField<ComputeCapacity> OPERATOR_COMPUTE_DEMAND{
     Identifier::parse("operator_compute_demand"),
     "Uniform compute demand F_o of every operator.",
@@ -67,6 +105,44 @@ const ConfigField<ComputeCapacity> OPERATOR_COMPUTE_DEMAND{
     },
     ComputeCapacity{1},
     "1"};
+
+const ConfigField<Coefficient> ALPHA_BAR{
+    Identifier::parse("alpha_bar"),
+    "Upper bound of the critical-value bid grid. Must be non-negative.",
+    [](const ConfigLiteral& literal)
+    {
+        return tryGetDoubleOrInt(literal, expectedType<double>())
+            .and_then(
+                [](double value) -> std::expected<Coefficient, Exception>
+                {
+                    if (value < 0.0)
+                    {
+                        return std::unexpected{InvalidConfigParameter("alpha_bar must be non-negative: {}", value)};
+                    }
+                    return Coefficient{value};
+                });
+    },
+    Coefficient{1.0},
+    "1.0"};
+
+const ConfigField<Coefficient> BID_STEP{
+    Identifier::parse("bid_step"),
+    "Step of the critical-value bid grid. Must be positive.",
+    [](const ConfigLiteral& literal)
+    {
+        return tryGetDoubleOrInt(literal, expectedType<double>())
+            .and_then(
+                [](double value) -> std::expected<Coefficient, Exception>
+                {
+                    if (value <= 0.0)
+                    {
+                        return std::unexpected{InvalidConfigParameter("bid_step must be positive: {}", value)};
+                    }
+                    return Coefficient{value};
+                });
+    },
+    Coefficient{0.1},
+    "0.1"};
 
 const ConfigField<MemoryCapacity> OPERATOR_MEMORY_DEMAND{
     Identifier::parse("operator_memory_demand"),
@@ -88,8 +164,12 @@ Schema<QualifiedErasedConfigField, Ordered> QueryOptimizerConfiguration::getConf
     return createConfigSchema(
         Identifier::parse("optimizer"),
         JOIN_STRATEGY,
+        PLACEMENT_STRATEGY,
+        BETA,
         OPERATOR_COMPUTE_DEMAND,
         OPERATOR_MEMORY_DEMAND,
+        ALPHA_BAR,
+        BID_STEP,
         QueryOptimizerNetworkConfiguration::getConfigSchema());
 }
 
@@ -97,9 +177,13 @@ QueryOptimizerConfiguration QueryOptimizerConfiguration::fromConfig(const Instan
 {
     return {
         config.get(JOIN_STRATEGY),
-        QueryOptimizerNetworkConfiguration::fromConfig(config),
+        config.get(PLACEMENT_STRATEGY),
+        config.get(BETA),
         config.get(OPERATOR_COMPUTE_DEMAND),
-        config.get(OPERATOR_MEMORY_DEMAND)};
+        config.get(OPERATOR_MEMORY_DEMAND),
+        config.get(ALPHA_BAR),
+        config.get(BID_STEP),
+        QueryOptimizerNetworkConfiguration::fromConfig(config)};
 }
 
 }

@@ -25,6 +25,7 @@ service WorkerRPCService {
   rpc RequestStatus (WorkerStatusRequest) returns (WorkerStatusResponse) {}
   rpc RequestVersion (google.protobuf.Empty) returns (VersionResponse) {}
   rpc RequestWorkerConfig (google.protobuf.Empty) returns (WorkerConfigReply) {}
+  rpc NotifyPayment (NotifyPaymentRequest) returns (google.protobuf.Empty) {}
 }
 
 message VersionResponse {
@@ -43,6 +44,13 @@ message WorkerConfigReply {
   uint64 compute_capacity = 4;
   uint64 memory_capacity = 5;
   double energy_coefficient = 6;
+}
+
+message NotifyPaymentRequest {
+  NES.SerializableQueryId queryId = 1;
+  double total_payment = 2;
+  double unit_reward = 3;
+  uint64 allocated_compute = 4;
 }
 
 message StartQueryRequest {
