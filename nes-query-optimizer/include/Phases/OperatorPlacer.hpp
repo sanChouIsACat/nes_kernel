@@ -14,12 +14,15 @@
 
 #pragma once
 
+#include <optional>
+
 #include <Placement/PlacementInput.hpp>
 #include <Plans/LogicalPlan.hpp>
 #include <Sinks/SinkCatalog.hpp>
 #include <Sources/SourceCatalog.hpp>
 #include <Util/Pointers.hpp>
 #include <DistributedLogicalPlan.hpp>
+#include <QueryId.hpp>
 #include <QueryOptimizerConfiguration.hpp>
 #include <WorkerCatalog.hpp>
 
@@ -45,7 +48,10 @@ public:
         , sinkCatalog(std::move(sinkCatalog))
         , workerCatalog(std::move(workerCatalog)) { };
 
-    [[nodiscard]] OperatorPlacementResult placeWithPayments(LogicalPlan plan) const;
+    /// Places the plan and returns the payments of the chosen strategy. When a query id is given and the metrics
+    /// pipeline is running, the placement phase timings are written as placement records.
+    [[nodiscard]] OperatorPlacementResult
+    placeWithPayments(LogicalPlan plan, std::optional<DistributedQueryId> queryId = std::nullopt) const;
     [[nodiscard]] DistributedLogicalPlan place(LogicalPlan plan) const;
 
 private:

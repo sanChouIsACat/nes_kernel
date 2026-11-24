@@ -65,6 +65,9 @@ struct Pipeline
     [[nodiscard]] const PhysicalOperator& getRootOperator() const;
     void setRootOperator(const PhysicalOperator& op);
 
+    /// The ids of the operators this pipeline executes, root (data-flow source side) first.
+    [[nodiscard]] std::vector<OperatorId> getOperatorIds() const;
+
     [[nodiscard]] PipelineId getPipelineId() const;
 
     [[nodiscard]] const std::unordered_map<OperatorHandlerId, std::shared_ptr<OperatorHandler>>& getOperatorHandlers() const;

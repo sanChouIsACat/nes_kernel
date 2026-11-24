@@ -14,6 +14,8 @@
 
 #include <Placement/MGPAPlacement.hpp>
 
+#include <Metrics/Metrics.hpp>
+
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
@@ -123,7 +125,7 @@ void release(NodeState& node, ComputeCapacity compute, MemoryCapacity memory)
 class PlacementProblem
 {
 public:
-    explicit PlacementProblem(const PlacementInput& input) : input(input)
+    explicit PlacementProblem(const PlacementInput& input, PlacementPhaseObserver* observer = nullptr) : input(input), observer(observer)
     {
         for (const auto& node : input.nodes.nodes())
         {
@@ -156,17 +158,33 @@ public:
         auto state = nodes;
         OperatorPlacement placement;
         PaymentLedger payments;
+        const auto baselineStart = Metrics::steadyNowNs();
         if (!placeBaseline(0, placement, state))
         {
             throw PlacementFailure("MGPA baseline could not place all operators on the stable workers");
         }
+        report(
+            Metrics::PlacementRecord::Phase::BASELINE,
+            Metrics::MetricDurationNs{Metrics::steadyNowNs().getRawValue() - baselineStart.getRawValue()},
+            Metrics::MetricBidCount{0});
         runMGPA(placement, state, payments);
         validate(placement, state);
         return PlacementResult{std::move(placement), std::move(payments)};
     }
 
 private:
+    /// Forwards one phase timing to the observer, if any. The algorithm itself never touches the metrics pipeline.
+    void report(
+        const Metrics::PlacementRecord::Phase phase, const Metrics::MetricDurationNs durationNs, const Metrics::MetricBidCount reruns) const
+    {
+        if (observer != nullptr)
+        {
+            observer->onPhase(input, phase, durationNs, reruns);
+        }
+    }
+
     const PlacementInput& input;
+    PlacementPhaseObserver* observer;
     Bandwidth maxBandwidth{0};
     std::unordered_map<Host, NodeState> nodes;
     std::vector<OperatorId> order;
@@ -448,12 +466,15 @@ private:
     /// and the per-unit reward is r = t / X(alphaHat) (zero when the worker received nothing). X(s) is recomputed with
     /// allocate() against the placement from before the worker's move, which is exactly the allocation the worker
     /// would get if it bid s instead of alphaHat.
-    void recordPayment(
+    /// Returns how many bids the critical-value integral evaluated for this worker.
+    Metrics::MetricBidCount recordPayment(
         PaymentLedger& payments, const Host& host, const OperatorPlacement& placementBefore, const std::vector<OperatorId>& selected) const
     {
         const auto alphaHat = nodes.at(host).cost;
+        const auto paymentStart = Metrics::steadyNowNs();
         const auto xHat = allocatedCompute(selected);
         Payment total{alphaHat.getRawValue() * static_cast<double>(xHat.getRawValue())};
+        uint32_t reruns = 0;
         const auto stepValue = input.payment.bidStep.getRawValue();
         if (stepValue > 0)
         {
@@ -468,10 +489,20 @@ private:
                 const auto bidAllocation = allocate(host, bid, placementBefore);
                 const auto x = allocatedCompute(bidAllocation);
                 total = total + Payment{stepValue * static_cast<double>(x.getRawValue())};
+                ++reruns;
             }
         }
         const auto unit = UnitReward{xHat.getRawValue() > 0 ? total.getRawValue() / static_cast<double>(xHat.getRawValue()) : 0.0};
-        payments.record(NodePayment{.worker = host, .total = total, .unit = unit, .allocatedCompute = xHat});
+        payments.record(
+            NodePayment{
+                .worker = host,
+                .total = total,
+                .unit = unit,
+                .allocatedCompute = xHat,
+                .alphaReported = alphaHat,
+                .claimedOperators = selected,
+                .paymentNs = Metrics::MetricDurationNs{Metrics::steadyNowNs().getRawValue() - paymentStart.getRawValue()}});
+        return Metrics::MetricBidCount{reruns};
     }
 
     void runMGPA(OperatorPlacement& placement, std::unordered_map<Host, NodeState>& state, PaymentLedger& payments) const
@@ -486,9 +517,13 @@ private:
         }
         std::ranges::sort(temporaryHosts, [](const Host& lhs, const Host& rhs) { return lhs.getRawValue() < rhs.getRawValue(); });
 
+        auto claimNs = Metrics::MetricDurationNs{0};
+        auto paymentNs = Metrics::MetricDurationNs{0};
+        auto reruns = Metrics::MetricBidCount{0};
         for (const auto& temporaryHost : temporaryHosts)
         {
             const auto placementBefore = placement;
+            const auto claimStart = Metrics::steadyNowNs();
             const auto selected = allocate(temporaryHost, nodes.at(temporaryHost).cost, placement);
             for (const auto id : selected)
             {
@@ -498,8 +533,16 @@ private:
                 reserve(state.at(temporaryHost), input.demand.compute, input.demand.memory);
                 NES_DEBUG("MGPA moved operator {} from {} to {}", id, current, temporaryHost);
             }
-            recordPayment(payments, temporaryHost, placementBefore, selected);
+            claimNs = Metrics::MetricDurationNs{claimNs.getRawValue() + Metrics::steadyNowNs().getRawValue() - claimStart.getRawValue()};
+
+            const auto paymentStart = Metrics::steadyNowNs();
+            reruns = Metrics::MetricBidCount{
+                reruns.getRawValue() + recordPayment(payments, temporaryHost, placementBefore, selected).getRawValue()};
+            paymentNs
+                = Metrics::MetricDurationNs{paymentNs.getRawValue() + Metrics::steadyNowNs().getRawValue() - paymentStart.getRawValue()};
         }
+        report(Metrics::PlacementRecord::Phase::KNAPSACK, claimNs, Metrics::MetricBidCount{0});
+        report(Metrics::PlacementRecord::Phase::PAYMENT, paymentNs, reruns);
     }
 
     /// Final safety net: every operator is placed exactly once, every edge is co-located or a direct link, and no
@@ -559,9 +602,9 @@ LogicalOperator addPlacementTrait(const LogicalOperator& op, const OperatorPlace
 }
 
 /// Pure entry point. It has no NES plan/catalog access and is safe to call directly from tests.
-PlacementResult placeMGPA(const PlacementInput& input)
+PlacementResult placeMGPA(const PlacementInput& input, PlacementPhaseObserver* observer)
 {
-    return PlacementProblem(input).solve();
+    return PlacementProblem(input, observer).solve();
 }
 
 /// Adapter from NES to the pure input:
@@ -622,15 +665,15 @@ PlacementInput MGPAOperatorPlacer::buildInput(const LogicalPlan& logicalPlan) co
 }
 
 /// Runs the pure algorithm on the adapter input. The result contains the paper's P: O -> N and the payments.
-PlacementResult MGPAOperatorPlacer::place(const LogicalPlan& logicalPlan) const
+PlacementResult MGPAOperatorPlacer::place(const LogicalPlan& logicalPlan, PlacementPhaseObserver* observer) const
 {
-    return placeMGPA(buildInput(logicalPlan));
+    return placeMGPA(buildInput(logicalPlan), observer);
 }
 
 /// NES integration: serializes place() into PlacementTrait so QueryDecomposer can partition the plan.
-PlacementResult MGPAOperatorPlacer::apply(LogicalPlan& logicalPlan)
+PlacementResult MGPAOperatorPlacer::apply(LogicalPlan& logicalPlan, PlacementPhaseObserver* observer)
 {
-    auto result = place(logicalPlan);
+    auto result = place(logicalPlan, observer);
     logicalPlan = LogicalPlan(logicalPlan.getQueryId(), {addPlacementTrait(logicalPlan.getRootOperators().front(), result.placement)});
     return result;
 }

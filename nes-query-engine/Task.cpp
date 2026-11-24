@@ -20,6 +20,7 @@
 #include <utility>
 #include <variant>
 #include <Identifiers/Identifiers.hpp>
+#include <Metrics/Metrics.hpp>
 #include <Runtime/TupleBuffer.hpp>
 #include <EngineLogger.hpp>
 #include <ErrorHandling.hpp>
@@ -117,6 +118,10 @@ WorkTask::WorkTask(
     QueryId queryId, PipelineId pipelineId, std::weak_ptr<RunningQueryPlanNode> pipeline, TupleBuffer buf, TaskCallback callback)
     : BaseTask(queryId, std::move(callback)), pipeline(std::move(pipeline)), pipelineId(pipelineId), buf(std::move(buf))
 {
+    if (Metrics::MetricsPipeline::instance().running())
+    {
+        enqueueNs = Metrics::steadyNowNs();
+    }
 }
 
 StartPipelineTask::StartPipelineTask(

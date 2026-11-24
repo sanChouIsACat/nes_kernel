@@ -14,5 +14,6 @@ add_source_files(nes-query-optimizer
         BottomUpPlacement.cpp
         MGPAPlacement.cpp
         PlacementInput.cpp
+        PlacementMetrics.cpp
         QueryDecomposition.cpp
 )

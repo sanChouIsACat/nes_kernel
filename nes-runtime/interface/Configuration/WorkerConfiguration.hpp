@@ -16,6 +16,7 @@
 
 #include <cstdint>
 #include <Configurations/ConfigField.hpp>
+#include <Configurations/ExperimentMetricsConfiguration.hpp>
 #include <Configurations/InstantiatedConfigValue.hpp>
 #include <Schema/Schema.hpp>
 #include <Schema/SchemaFwd.hpp>
@@ -44,7 +45,9 @@ struct WorkerConfiguration
         DumpMode::Options dumpQueryCompilationIR,
         bool dumpGraph,
         NodeKind nodeKind,
-        Coefficient energyCoefficient)
+        Coefficient energyCoefficient,
+        ExperimentMetricsConfiguration experimentMetrics
+        = ExperimentMetricsConfiguration{false, std::string{"/var/log/nes-experiments"}, std::string{"worker"}, 0, 10})
         : queryEngine(queryEngine)
         , defaultQueryExecution(defaultQueryExecution)
         , network(network)
@@ -56,6 +59,7 @@ struct WorkerConfiguration
         , dumpGraph(dumpGraph)
         , nodeKind(nodeKind)
         , energyCoefficient(energyCoefficient)
+        , experimentMetrics(std::move(experimentMetrics))
     {
     }
 
@@ -89,6 +93,9 @@ struct WorkerConfiguration
 
     /// alpha: per-unit energy/cost coefficient of a TEMPORARY worker.
     Coefficient energyCoefficient;
+
+    /// Experiment metrics pipeline: hot-path records spooled for LogTail.
+    ExperimentMetricsConfiguration experimentMetrics;
 
     static WorkerConfiguration fromConfig(const InstantiatedConfig& config);
 };

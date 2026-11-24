@@ -215,6 +215,18 @@ PipelineId Pipeline::getPipelineId() const
     return pipelineId;
 }
 
+std::vector<OperatorId> Pipeline::getOperatorIds() const
+{
+    std::vector<OperatorId> ids;
+    std::optional<PhysicalOperator> current = rootOperator;
+    while (current.has_value())
+    {
+        ids.push_back(current->getId());
+        current = current->getChild();
+    }
+    return ids;
+}
+
 const std::unordered_map<OperatorHandlerId, std::shared_ptr<OperatorHandler>>& Pipeline::getOperatorHandlers() const
 {
     return operatorHandlers;

@@ -60,7 +60,8 @@ struct RunningQueryPlanNode
         std::unique_ptr<ExecutablePipelineStage> stage,
         std::function<void(Exception)> unregisterWithError,
         CallbackRef planRef,
-        CallbackRef setupCallback);
+        CallbackRef setupCallback,
+        PipelineOperatorSet operators = {});
 
 
     ~RunningQueryPlanNode();
@@ -70,10 +71,12 @@ struct RunningQueryPlanNode
         std::vector<std::shared_ptr<RunningQueryPlanNode>> successors,
         std::unique_ptr<ExecutablePipelineStage> stage,
         std::function<void(Exception)> unregisterWithError,
-        CallbackRef planRef)
+        CallbackRef planRef,
+        PipelineOperatorSet operators = {})
         : id(id)
         , successors(std::move(successors))
         , stage(std::move(stage))
+        , operators(std::move(operators))
         , unregisterWithError(std::move(unregisterWithError))
         , planRef(std::move(planRef))
     {
@@ -87,6 +90,8 @@ struct RunningQueryPlanNode
     std::atomic<ssize_t> pendingTasks = 0;
     std::vector<std::shared_ptr<RunningQueryPlanNode>> successors;
     std::unique_ptr<ExecutablePipelineStage> stage;
+    /// The operators this pipeline executes, reported once when the pipeline starts.
+    PipelineOperatorSet operators;
 
     std::function<void(Exception)> unregisterWithError;
     CallbackRef planRef;

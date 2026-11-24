@@ -79,7 +79,11 @@ void LowerToCompiledQueryPlanPhase::processSink(const Predecessor& predecessor, 
     auto it = std::ranges::find(sinks, pipeline->getPipelineId(), &CompiledQueryPlan::Sink::id);
     if (it == sinks.end())
     {
-        sinks.emplace_back(pipeline->getPipelineId(), sinkOperator, std::vector<Predecessor>{});
+        sinks.emplace_back(
+            pipeline->getPipelineId(),
+            sinkOperator,
+            PipelineOperatorSet{.operatorIds = pipeline->getOperatorIds(), .isSink = true},
+            std::vector<Predecessor>{});
         it = sinks.end() - 1;
     }
     it->predecessor.emplace_back(predecessor);
@@ -166,7 +170,11 @@ std::shared_ptr<ExecutablePipeline> LowerToCompiledQueryPlanPhase::processOperat
     {
         return executable->second;
     }
-    auto executablePipeline = ExecutablePipeline::create(PipelineId(pipeline->getPipelineId()), getStage(pipeline), {});
+    auto executablePipeline = ExecutablePipeline::create(
+        PipelineId(pipeline->getPipelineId()),
+        getStage(pipeline),
+        {},
+        PipelineOperatorSet{.operatorIds = pipeline->getOperatorIds(), .isSink = pipeline->isSinkPipeline()});
 
     for (const auto& successor : pipeline->getSuccessors())
     {

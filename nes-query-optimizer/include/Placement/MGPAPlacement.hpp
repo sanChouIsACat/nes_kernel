@@ -44,7 +44,7 @@ namespace NES
 ///
 /// Scope notes: only direct links are used (no multi-hop forwarding), the delta is evaluated against the current
 /// placement exactly as in the paper (a myopic approximation), and payment/alpha reporting are outside this function.
-[[nodiscard]] PlacementResult placeMGPA(const PlacementInput& input);
+[[nodiscard]] PlacementResult placeMGPA(const PlacementInput& input, PlacementPhaseObserver* observer = nullptr);
 
 /// NES adapter: converts the logical plan and the worker catalog into PlacementInput, runs the pure algorithm, and
 /// serializes the resulting mapping into PlacementTrait for the existing QueryDecomposer. Keeping the adapter thin is
@@ -61,10 +61,10 @@ public:
     }
 
     /// Runs the paper's algorithm on the logical DAG and returns exactly which operator goes to which worker.
-    [[nodiscard]] PlacementResult place(const LogicalPlan& logicalPlan) const;
+    [[nodiscard]] PlacementResult place(const LogicalPlan& logicalPlan, PlacementPhaseObserver* observer = nullptr) const;
 
     /// NES integration: writes the result of place() into PlacementTrait.
-    PlacementResult apply(LogicalPlan& logicalPlan);
+    PlacementResult apply(LogicalPlan& logicalPlan, PlacementPhaseObserver* observer = nullptr);
 
 private:
     [[nodiscard]] PlacementInput buildInput(const LogicalPlan& logicalPlan) const;

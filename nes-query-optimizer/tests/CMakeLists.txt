@@ -23,3 +23,5 @@ add_subdirectory(Util)
 add_nes_optimizer_test(PlanRewriteUtilsTest PlanRewriteUtilsTest.cpp)
 
 add_nes_optimizer_test(MGPAPlacementTest MGPAPlacementTest.cpp)
+
+add_nes_optimizer_test(PlacementMetricsTest PlacementMetricsTest.cpp)

@@ -26,14 +26,27 @@
 namespace NES
 {
 
+/// The physical operators a pipeline executes. Carried through the compiled plan so that the metrics pipeline can
+/// report which operators ran in a pipeline. Source pipelines never become executable pipelines (the source runs in
+/// its own thread), so only sink pipelines carry the `isSink` flag.
+struct PipelineOperatorSet
+{
+    std::vector<OperatorId> operatorIds;
+    bool isSink = false;
+};
+
 struct ExecutablePipeline
 {
     static std::shared_ptr<ExecutablePipeline> create(
-        PipelineId id, std::unique_ptr<ExecutablePipelineStage> stage, const std::vector<std::shared_ptr<ExecutablePipeline>>& successors);
+        PipelineId id,
+        std::unique_ptr<ExecutablePipelineStage> stage,
+        const std::vector<std::shared_ptr<ExecutablePipeline>>& successors,
+        PipelineOperatorSet operators = {});
 
     PipelineId id;
     std::unique_ptr<ExecutablePipelineStage> stage;
     std::vector<std::weak_ptr<ExecutablePipeline>> successors;
+    PipelineOperatorSet operators;
 };
 
 struct CompiledQueryPlan
@@ -56,6 +69,7 @@ struct CompiledQueryPlan
         /// The Sink representation in the `CompiledQueryPlan` is still an abstract sink representation. During Query Instantiation
         /// the descriptor is instantiated into concrete sink implementation.
         SinkDescriptor descriptor;
+        PipelineOperatorSet operators;
 
         /// Sinks do not have any successors
         std::vector<std::variant<OperatorId, std::weak_ptr<ExecutablePipeline>>> predecessor;

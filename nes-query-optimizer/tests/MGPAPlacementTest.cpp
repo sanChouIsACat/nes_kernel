@@ -168,6 +168,60 @@ TEST_F(MGPAPlacementTest, MGPA_ClaimsCheaperTemporaryNode)
     EXPECT_EQ(*placement.nodeOf(projectionId), temporaryB);
 }
 
+/// The coordinator records the placement cost per phase (C1/C2), so the algorithm has to report the phases it ran.
+TEST_F(MGPAPlacementTest, ReportsPhaseTimingsToTheObserver)
+{
+    class RecordingObserver final : public PlacementPhaseObserver
+    {
+    public:
+        void onPhase(
+            const PlacementInput&,
+            const Metrics::PlacementRecord::Phase reportedPhase,
+            const Metrics::MetricDurationNs durationNs,
+            const Metrics::MetricBidCount rerunCount) override
+        {
+            phases.push_back(reportedPhase);
+            durationsNs.push_back(durationNs);
+            rerunsPerPhase.push_back(rerunCount);
+        }
+
+        std::vector<Metrics::PlacementRecord::Phase> phases;
+        std::vector<Metrics::MetricDurationNs> durationsNs;
+        std::vector<Metrics::MetricBidCount> rerunsPerPhase;
+    };
+
+    RecordingObserver observer;
+    const auto input = makeInput(chain(stableA, stableC), threeNodeTopology());
+    const auto result = placeMGPA(input, &observer);
+
+    ASSERT_EQ(observer.phases.size(), 3U);
+    EXPECT_EQ(observer.phases[0], Metrics::PlacementRecord::Phase::BASELINE);
+    EXPECT_EQ(observer.phases[1], Metrics::PlacementRecord::Phase::KNAPSACK);
+    EXPECT_EQ(observer.phases[2], Metrics::PlacementRecord::Phase::PAYMENT);
+
+    /// Only the payment phase reruns the allocation, once per bid above the reported coefficient.
+    EXPECT_EQ(observer.rerunsPerPhase[0].getRawValue(), 0U);
+    EXPECT_EQ(observer.rerunsPerPhase[1].getRawValue(), 0U);
+    EXPECT_EQ(observer.rerunsPerPhase[2].getRawValue(), 9U);
+
+    EXPECT_EQ(result.placement.size(), 3U);
+}
+
+/// The payment is only useful if the coordinator knows what it was paid for: the reported bid and the claimed
+/// operators (their share of the payment is unit * F_o).
+TEST_F(MGPAPlacementTest, PaymentRemembersClaimedOperatorsAndBid)
+{
+    const auto result = placeMGPA(makeInput(chain(stableA, stableC), threeNodeTopology()));
+
+    ASSERT_EQ(result.payments.size(), 1U);
+    const auto& payment = result.payments.payments().front();
+    EXPECT_EQ(payment.worker, temporaryB);
+    EXPECT_DOUBLE_EQ(payment.alphaReported.getRawValue(), 0.1);
+    ASSERT_EQ(payment.claimedOperators.size(), 1U);
+    EXPECT_EQ(payment.claimedOperators.front(), projectionId);
+    EXPECT_EQ(payment.allocatedCompute.getRawValue(), 1U);
+}
+
 /// The result covers every operator exactly once.
 TEST_F(MGPAPlacementTest, PlacementCoversEveryOperator)
 {

@@ -24,6 +24,7 @@
 #include <vector>
 
 #include <Identifiers/Identifiers.hpp>
+#include <Metrics/MetricsRecord.hpp>
 #include <Util/WorkerResources.hpp>
 #include <WorkerConfig.hpp>
 
@@ -63,6 +64,23 @@ struct OperatorDemand
     MemoryCapacity memory;
 };
 
+class PlacementInput;
+
+/// Receives the wall-clock cost of a placement phase. `placeMGPA` calls it once per phase when one is supplied, so a
+/// caller can time the algorithm without the algorithm knowing anything about the metrics pipeline.
+struct PlacementPhaseObserver
+{
+    virtual ~PlacementPhaseObserver() = default;
+
+    /// `durationNs` is the time the phase took; `reruns` is the number of allocation reruns of the payment phase and
+    /// is zero for every other phase.
+    virtual void onPhase(
+        const PlacementInput& input,
+        Metrics::PlacementRecord::Phase phase,
+        Metrics::MetricDurationNs durationNs,
+        Metrics::MetricBidCount reruns) = 0;
+};
+
 /// Critical-value payment configuration: the bid grid is {0, bidStep, ..., alphaBar}. Values above a worker's
 /// reported energy coefficient are used to reconstruct X_i(s) for the payment integral.
 struct PaymentConfig
@@ -78,6 +96,12 @@ struct NodePayment
     Payment total;
     UnitReward unit;
     ComputeCapacity allocatedCompute;
+    /// The bid the worker reported, i.e. the coefficient the payment is based on.
+    Coefficient alphaReported{0.0};
+    /// The operators this worker claimed, in placement order. The per-operator share of `total` is `unit * F_o`.
+    std::vector<OperatorId> claimedOperators{};
+    /// Time the critical-value integral took for this worker.
+    Metrics::MetricDurationNs paymentNs{Metrics::MetricDurationNs{0}};
 };
 
 /// The per-temporary-worker payments produced by one placement run.

@@ -170,7 +170,8 @@ Schema<QualifiedErasedConfigField, Ordered> QueryOptimizerConfiguration::getConf
         OPERATOR_MEMORY_DEMAND,
         ALPHA_BAR,
         BID_STEP,
-        QueryOptimizerNetworkConfiguration::getConfigSchema());
+        QueryOptimizerNetworkConfiguration::getConfigSchema(),
+        ExperimentMetricsConfiguration::getConfigSchema());
 }
 
 QueryOptimizerConfiguration QueryOptimizerConfiguration::fromConfig(const InstantiatedConfig& config)
@@ -183,7 +184,8 @@ QueryOptimizerConfiguration QueryOptimizerConfiguration::fromConfig(const Instan
         config.get(OPERATOR_MEMORY_DEMAND),
         config.get(ALPHA_BAR),
         config.get(BID_STEP),
-        QueryOptimizerNetworkConfiguration::fromConfig(config)};
+        QueryOptimizerNetworkConfiguration::fromConfig(config),
+        ExperimentMetricsConfiguration::fromConfig(config)};
 }
 
 }

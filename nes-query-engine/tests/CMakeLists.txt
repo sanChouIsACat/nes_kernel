@@ -25,3 +25,4 @@ add_query_engine_test(query-engine-configuration-test QueryEngineConfigurationTe
 add_query_engine_test(callback-test CallbackTest.cpp)
 
 add_subdirectory(Util)
+add_query_engine_test(metrics-integration-test MetricsIntegrationTest.cpp)

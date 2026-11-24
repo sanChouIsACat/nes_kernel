@@ -15,6 +15,7 @@
 #pragma once
 
 #include <memory>
+#include <optional>
 
 #include <Phases/OperatorPlacer.hpp>
 #include <Phases/RuleBasedOptimizer.hpp>
@@ -50,8 +51,9 @@ public:
         : ruleBasedOptimization(defaultQueryOptimization, sourceCatalog, sinkCatalog, modelCatalog)
         , operatorPlacement(defaultQueryOptimization, sourceCatalog, sinkCatalog, workerCatalog) { };
 
-    /// Returns the deployed plan together with the payments computed by the placement algorithm.
-    [[nodiscard]] OptimizationResult optimizeWithPayments(LogicalPlan plan) const;
+    /// Returns the deployed plan together with the payments computed by the placement algorithm. `queryId` is the
+    /// stream query's distributed id; it is only used to tag placement timing records.
+    [[nodiscard]] OptimizationResult optimizeWithPayments(LogicalPlan plan, std::optional<DistributedQueryId> queryId = std::nullopt) const;
     [[nodiscard]] DistributedLogicalPlan optimize(LogicalPlan plan) const;
 
 private:

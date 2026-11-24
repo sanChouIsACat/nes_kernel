@@ -25,12 +25,16 @@
 namespace NES
 {
 std::shared_ptr<ExecutablePipeline> ExecutablePipeline::create(
-    PipelineId id, std::unique_ptr<ExecutablePipelineStage> stage, const std::vector<std::shared_ptr<ExecutablePipeline>>& successors)
+    PipelineId id,
+    std::unique_ptr<ExecutablePipelineStage> stage,
+    const std::vector<std::shared_ptr<ExecutablePipeline>>& successors,
+    PipelineOperatorSet operators)
 {
     return std::make_shared<ExecutablePipeline>(
         id,
         std::move(stage),
-        std::views::transform(successors, [](const auto& strong) { return std::weak_ptr(strong); }) | std::ranges::to<std::vector>());
+        std::views::transform(successors, [](const auto& strong) { return std::weak_ptr(strong); }) | std::ranges::to<std::vector>(),
+        std::move(operators));
 }
 
 std::unique_ptr<CompiledQueryPlan> CompiledQueryPlan::create(

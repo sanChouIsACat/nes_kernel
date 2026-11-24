@@ -16,11 +16,15 @@
 
 #include <cstdint>
 #include <Configurations/ConfigField.hpp>
+#include <Configurations/ExperimentMetricsConfiguration.hpp>
 #include <Configurations/InstantiatedConfigValue.hpp>
 #include <Schema/Schema.hpp>
 #include <Schema/SchemaFwd.hpp>
 #include <Util/WorkerResources.hpp>
 #include <QueryOptimizerNetworkConfiguration.hpp>
+
+#include <string>
+#include <utility>
 
 namespace NES
 {
@@ -52,7 +56,9 @@ struct QueryOptimizerConfiguration
         MemoryCapacity operatorMemoryDemand,
         Coefficient alphaBar,
         Coefficient bidStep,
-        QueryOptimizerNetworkConfiguration network)
+        QueryOptimizerNetworkConfiguration network,
+        ExperimentMetricsConfiguration experimentMetrics
+        = ExperimentMetricsConfiguration{false, std::string{"/var/log/nes-experiments"}, std::string{"coordinator"}, 0, 10})
         : joinStrategy(joinStrategy)
         , placementStrategy(placementStrategy)
         , beta(beta)
@@ -61,6 +67,7 @@ struct QueryOptimizerConfiguration
         , alphaBar(alphaBar)
         , bidStep(bidStep)
         , network(network)
+        , experimentMetrics(std::move(experimentMetrics))
     {
     }
 
@@ -80,6 +87,9 @@ struct QueryOptimizerConfiguration
     Coefficient bidStep;
 
     QueryOptimizerNetworkConfiguration network;
+
+    /// Experiment metrics pipeline: placement and payment records spooled for LogTail.
+    ExperimentMetricsConfiguration experimentMetrics;
 
     static QueryOptimizerConfiguration fromConfig(const InstantiatedConfig& config);
 };

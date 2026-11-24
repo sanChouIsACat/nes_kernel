@@ -394,13 +394,12 @@ std::expected<QueryStatementResult, Exception> QueryStatementHandler::operator()
 {
     CPPTRACE_TRY
     {
-        auto optimization = queryOptimizer->optimizeWithPayments(statement.plan);
+        /// The metrics records are keyed by the stream query id, and the workers get that id from the plan. Assign it
+        /// before the optimization when the statement did not provide one, so that placement and task records join.
+        const auto queryId = statement.id.value_or(getNextDistributedQueryId());
+        auto optimization = queryOptimizer->optimizeWithPayments(statement.plan, queryId);
         auto distributedPlan = std::move(optimization.plan);
-
-        if (statement.id)
-        {
-            distributedPlan.setQueryId(*statement.id);
-        }
+        distributedPlan.setQueryId(queryId);
 
         auto startResult = queryManager->start(distributedPlan);
         if (!startResult)

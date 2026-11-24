@@ -560,7 +560,8 @@ struct TestingHarness
     ///   auto query = test.addNewQuery(std::move(builder));
     /// ```
     QueryPlanBuilder buildNewQuery() const;
-    std::unique_ptr<ExecutableQueryPlan> addNewQuery(QueryPlanBuilder&& builder);
+    std::unique_ptr<ExecutableQueryPlan>
+    addNewQuery(QueryPlanBuilder&& builder, std::optional<DistributedQueryId> distributedId = std::nullopt);
 
     /// List of status events to be emitted by a query with QueryId `id`
     void expectQueryStatusEvents(const QueryId& id, std::initializer_list<QueryStatus> states);

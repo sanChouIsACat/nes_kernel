@@ -45,6 +45,8 @@
 #include <Identifiers/Identifiers.hpp>
 #include <Identifiers/NESStrongTypeYaml.hpp>
 #include <Identifiers/QualifiedIdentifier.hpp>
+#include <Metrics/Metrics.hpp>
+#include <Metrics/MetricsRuntime.hpp>
 #include <Plugins/BuiltinPlugins.hpp>
 #include <QueryManager/GRPCQuerySubmissionBackend.hpp>
 #include <QueryManager/QueryManager.hpp>
@@ -400,15 +402,7 @@ struct convert<NES::CLI::WorkerConfig>
 {
     static bool decode(const Node& node, NES::CLI::WorkerConfig& rhs)
     {
-        acceptKeys(
-            {"host",
-             "data_address",
-             "max_operators",
-             "downstream",
-             "config",
-             "node_kind",
-             "energy_coefficient"},
-            node);
+        acceptKeys({"host", "data_address", "max_operators", "downstream", "config", "node_kind", "energy_coefficient"}, node);
         rhs.host = getValue<std::string>(node, "host");
         rhs.dataAddress = getOrDefault<std::string>(node, "data_address");
         rhs.maxOperators = getOptional<size_t>(node, "max_operators");
@@ -747,6 +741,21 @@ std::vector<NES::Statement> loadStatements(const NES::CLI::QueryConfig& topology
     return statements;
 }
 
+/// Starts the coordinator-side metrics pipeline (placement and payment records), if the topology enabled it.
+void startExperimentMetrics(const NES::QueryOptimizerConfiguration& configuration)
+{
+    NES::Metrics::MetricsConfig metricsConfig;
+    metricsConfig.enabled = configuration.experimentMetrics.enabled;
+    metricsConfig.spoolDirectory = configuration.experimentMetrics.spoolDirectory;
+    metricsConfig.nodeId = configuration.experimentMetrics.nodeId;
+    metricsConfig.nodeOrdinal = NES::Metrics::MetricNodeId{static_cast<uint32_t>(configuration.experimentMetrics.nodeOrdinal)};
+    metricsConfig.drainInterval = std::chrono::milliseconds(configuration.experimentMetrics.drainIntervalMs);
+
+    NES::Metrics::NodeRecord node;
+    std::strncpy(node.host, "coordinator", NES::Metrics::HOST_NAME_LENGTH - 1);
+    NES::Metrics::MetricsRuntime::start(metricsConfig, node);
+}
+
 NES::QueryOptimizerConfiguration loadQueryOptimizerConfiguration(const NES::CLI::QueryConfig& topologyConfig)
 {
     if (!topologyConfig.optimizer.IsDefined())
@@ -834,6 +843,7 @@ void doQueryManagement(const argparse::ArgumentParser& program, const argparse::
 {
     const auto topologyConfig = getTopologyPath(program);
     auto queryOptimizationConfiguration = loadQueryOptimizerConfiguration(topologyConfig);
+    startExperimentMetrics(queryOptimizationConfiguration);
     NES::CLI::QueryStateBackend stateBackend;
 
     const auto state = subcommand.get<std::vector<std::string>>("queryId")
@@ -884,6 +894,7 @@ void doQuerySubmission(const argparse::ArgumentParser& program, const argparse::
     auto statements = loadStatements(topologyConfig);
     auto queries = loadQueries(program, subcommand, topologyConfig);
     auto queryOptimizerConfiguration = loadQueryOptimizerConfiguration(topologyConfig);
+    startExperimentMetrics(queryOptimizerConfiguration);
     if (queries.empty())
     {
         throw NES::InvalidConfigParameter("No queries");

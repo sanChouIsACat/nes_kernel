@@ -60,17 +60,28 @@
 时间戳在热路径取 `std::chrono::steady_clock::now()`（单调，跨线程可比，不受 NTP 跳变影响）；
 墙钟时间由 sidecar 统一补，理由：热路径调 `system_clock` 会引入 vDSO 抖动，且 NTP 跳变会污染数据。
 
-### 1.4 环形缓冲
+### 1.4 数据面环形缓冲 / 控制面队列
+
+两类记录走两条路：
+
+| 类别 | 记录 | 通道 | 能否丢 |
+|---|---|---|---|
+| 数据面 | `task` | 每线程定长环（SPSC，无锁） | **可以丢**，丢弃计数上报 |
+| 控制面 / 流程面 | `node`、`pipeline`、`placement`、`payment` | 每线程 `ControlRecordQueue`（mutex + deque，无界） | **不能丢** |
+
+控制面记录不在热路径上：`node` 每进程一次，`pipeline` 每条流水线启动一次，`placement`/`payment` 在规划阶段产生。丢了它们后果比丢 task 严重得多——少了 `node` 记录就没法把 `nodeId` 映射回 host，少了 `pipeline` 记录 A3 的 join 就断了，少了 `payment` 记录账目就是错的。所以它们进无界队列、不设丢弃策略；`loss.jsonl` 只统计数据面环的丢弃。
+
+数据面环形缓冲的参数：
 
 | 项 | 取值 | 说明 |
 |---|---|---|
 | 粒度 | 每线程一个 | 避免多写者竞争；sidecar 轮询 |
 | 容量 | 2^18 条（约 16 MiB @64B） | 按吞吐可调 |
-| 满时策略 | 覆盖最旧（循环写） | 与「循环写」要求一致 |
-| 丢弃计数 | 每线程 `dropped` 计数器 | sidecar 周期性作为一条记录写出，用于对账 |
+| 满时策略 | **丢弃最新**（`DROP_NEWEST`，默认） | 环形复用、绝不阻塞；丢弃数必须上报。可选 `OVERWRITE_OLDEST`：生产者继续写、消费者跳过被回收的记录，适合「最新样本更重要」的场景 |
+| 丢弃计数 | 每线程 `dropped` / `overwritten` 计数器 | sidecar 在变化时写一条 `loss` 记录，用于对账 |
 | 写入成本 | ~20–40 ns（一次指针推进 + memcpy） | 无锁、无分配 |
 
-**为什么可以覆盖最旧**：实验关心的是稳态分布（吞吐、`onlinetime` 分位），丢掉最旧的一小段不影响分位数；但**必须**把丢弃量报出来，否则会被质疑数据被静默截断。
+**为什么默认丢最新而不是覆盖最旧**：SPSC 环上「覆盖最旧」意味着生产者会写消费者正在读的槽，严格来说是一次数据竞争；「丢最新」只让生产者放弃本次写入，消费者读到的永远是完整记录。两者都满足「循环复用 + 不阻塞」，实验关心的是稳态分布，丢哪一端都可以，关键是**丢弃必须可见**——`loss.jsonl` 里能看到 `dropped`/`overwritten`。
 
 ### 1.5 时间戳语义（两段式）
 
@@ -86,19 +97,19 @@ sidecar：wall_now  = system_clock::now()            // 每批取一次
 
 ### 1.6 落盘与 SLS
 
-- 目录：`<spool_dir>/<node_id>/<stream>/<YYYYMMDD-HHMMSS>.jsonl`
-- `stream` ∈ `task | pipeline_meta | placement | payment | net | node`
-- 轮转：单文件 64 MiB 或 300 s，先到先转
+- 目录：`<spool_dir>/<node_id>/<stream>.jsonl`（**固定文件名，追加写，不轮转**）
+- `stream` ∈ `task | pipeline | placement | payment | node | loss`
 - 格式：JSONL，一行一条；字段名即 §2 的列名
-- 保留：本地保留 2 h（可配），防止 LogTail 长时间落后时打爆磁盘
-- LogTail：文件采集模式，采集路径 `<spool_dir>/**/*.jsonl`，解析模式 JSON，topic 按 `node_id` 分
+- 落盘策略：sidecar 每轮 drain 后 `flush()`；进程退出前做最后一次 drain + flush，所以短实验也不会丢尾巴
+- 保留：由外部（LogTail 消费进度 / cron）负责清理，NES 只追加
+- LogTail：文件采集模式，采集路径固定为 `<spool_dir>/*/<stream>.jsonl`，解析模式 JSON，topic 按 `node_id` 分
 
 ```json
 {
   "configName": "nes-experiments",
   "inputType": "file",
   "inputDetail": {
-    "logPath": "/var/log/nes-experiments/**/*.jsonl",
+    "logPath": "/var/log/nes-experiments/*/*.jsonl",
     "logType": "json",
     "topicFormat": "default",
     "filePattern": "*.jsonl"
@@ -106,24 +117,44 @@ sidecar：wall_now  = system_clock::now()            // 每批取一次
 }
 ```
 
-> 需确认：LogTail 对「按时间轮转 + 通配目录」的 inode 跟踪行为；若不可靠，退化为固定文件名 + 追加写（由 sidecar 做更粗粒度轮转）。
+> **已确认（2026-11-24）**：不轮转，固定文件名追加。理由：LogTail 对「按时间轮转 + 通配目录」的 inode 跟踪不可靠，而固定路径下追加写不需要跟踪 rename。代价是文件会持续变大，由 LogTail 的采集位点 + 外部清理策略兜底。
 
 ### 1.7 配置
 
-```yaml
-experiment_metrics:
-  enabled: true
-  spool_dir: /var/log/nes-experiments
-  node_id: worker-1          # 或 workers[].host
-  ring_capacity: 262144      # 每线程记录数
-  drain_interval_ms: 10
-  rotate_bytes: 67108864
-  rotate_interval_s: 300
-  sample_ratio: 1.0          # 1/N 采样，热路径用计数器取模
-  flush_on_shutdown: true
+对应的 C++ 结构（`NES::Metrics::MetricsConfig`，见 `nes-common/include/Metrics/Metrics.hpp`：
+
+```cpp
+MetricsConfig config;
+config.enabled = true;
+config.spoolDirectory = "/var/log/nes-experiments";
+config.nodeId = "worker-1";        // 目录名
+config.nodeOrdinal = 1;            // 记录里的 nodeId
+config.taskCapacity = 1u << 16;    // 每线程 task 环容量
+config.drainInterval = std::chrono::milliseconds(10);
+config.overflowPolicy = OverflowPolicy::DROP_NEWEST;
 ```
 
-- `sample_ratio` 用于高吞吐场景降量：采样在热路径做（`if (++n % N) return;`），对分位数影响可控，但要在论文里写清。
+```yaml
+# worker 进程（worker 自己的配置文件 / CLI 参数）
+worker:
+  experiment_metrics:
+    enabled: true
+    spool_directory: /var/log/nes-experiments
+    node_id: worker-1
+    node_ordinal: 1
+    drain_interval_ms: 10
+
+# 协调器（拓扑 YAML 的 optimizer 段）
+optimizer:
+  experiment_metrics:
+    enabled: true
+    spool_directory: /var/log/nes-experiments
+    node_id: coordinator
+    node_ordinal: 0
+    drain_interval_ms: 10
+```
+
+- 采样（`sample_ratio`）尚未实现：如果需要降量，先在热路径调用点做取模，再在 sidecar 里聚合成 1 s 窗口。
 
 ### 1.8 开销预算
 
@@ -139,7 +170,14 @@ experiment_metrics:
 
 ## 2. 记录 schema
 
-所有记录都隐含 `ts`（sidecar 补的墙钟 ms）与 `node_id`。`query_id` 一律用 `DistributedQueryId`（跨进程唯一，worker 侧 `QueryId::createDistributed` 由它派生）。
+记录里的 id、计数和时长都用 `NESStrongType` 包装，落盘时才取 `getRawValue()`：`MetricNodeId`、`MetricTaskId`、
+`MetricTupleCount`、`MetricTimestampNs`、`MetricWallClockMs`、`MetricDurationNs`、`MetricOperatorCount`、
+`MetricWorkerCount`、`MetricBidCount`、`MetricRecordCount`，加上已有的 `PipelineId`、`OperatorId`、`ComputeCapacity`、`MemoryCapacity`、
+`Payment`、`UnitReward`、`Coefficient`。这样 `nodeId`、`taskId`、`tuples` 之类的值在编译期就不会互相赋值。
+
+所有记录都隐含 `ts`（sidecar 补的墙钟 ms）与 `node_id`。
+
+`query_id` 是**定长 40 字节字符串**，内容是**流查询的分布式 id**（`DistributedQueryId`）。NES 的 `QueryId` 里还有一个 worker 本地的 UUID，那个只在本 worker 内有意义，落盘时**不写**——否则不同 worker 的记录会各用各的键，A3 就没法把 task 记录和 payment 记录对上。
 
 ### R0 `node_meta`（每进程启动一次）
 
@@ -156,7 +194,7 @@ experiment_metrics:
 
 | 字段 | 类型 | 说明 |
 |---|---|---|
-| `query_id` | u64 | |
+| `query_id` | char[40] | 流查询的分布式 id（`DistributedQueryId`） |
 | `node_id` | u32 | 执行该 task 的 worker |
 | `pipeline_id` | u64 | |
 | `task_id` | u64 | 引擎内单调 |
@@ -190,11 +228,11 @@ E1/E2 两个都报，互相印证：饱和时在途时间会抬升，在途 task
 
 | 字段 | 类型 | 说明 |
 |---|---|---|
-| `query_id` | u64 | |
+| `query_id` | char[40] | 流查询的分布式 id（`DistributedQueryId`） |
 | `node_id` | u32 | |
 | `pipeline_id` | u64 | |
 | `operator_ids` | u64[] | 该 pipeline 内的算子（按链序） |
-| `is_source` / `is_sink` | bool | |
+| `is_sink` | bool | 该 pipeline 是否是 sink pipeline；源不构成 ExecutablePipeline（源线程直接向下游吐 buffer），所以没有 `is_source` |
 
 这就是 A3 里「一个 pipeline 里有哪些 operatorId」的来源。**只写一次**，任务记录只带 `pipeline_id`，分析侧 join。
 
@@ -202,8 +240,8 @@ E1/E2 两个都报，互相印证：饱和时在途时间会抬升，在途 task
 
 | 字段 | 类型 | 说明 |
 |---|---|---|
-| `query_id` | u64 | |
-| `phase` | string | `total` / `baseline` / `eligibility` / `knapsack` / `payment` / `decompose` |
+| `query_id` | char[40] | 流查询的分布式 id（`DistributedQueryId`） |
+| `phase` | string | `total` / `baseline` / `knapsack` / `payment` / `decompose`（eligibility 与 knapsack 在同一个循环里，合并计时） |
 | `duration_ns` | u64 | 该阶段墙钟 |
 | `op_count` / `node_count` / `temp_node_count` | u32 | 实例规模 |
 | `grid_size` | u32 | $\lvert\mathcal A\rvert$（仅 payment） |
@@ -214,9 +252,9 @@ E1/E2 两个都报，互相印证：饱和时在途时间会抬升，在途 task
 
 | 字段 | 类型 | 说明 |
 |---|---|---|
-| `query_id` | u64 | |
-| `node_id` | u32 | 临时节点 |
-| `operator_id` | u64 | 被认领的算子；汇总行用 `INVALID` |
+| `query_id` | char[40] | 流查询的分布式 id（`DistributedQueryId`） |
+| `worker` | char[64] | 临时节点的 host；支付在协调器上算，协调器不知道远端节点的数值 id，靠 R0 的 `node` 记录做映射 |
+| `operator_id` | `OperatorId` | 被认领的算子；汇总行用 `OperatorId::INVALID`（0，真实算子 id 从 1 开始） |
 | `money` | f64 | 该算子分到的支付 = $r_i\cdot F_o(o)$ |
 | `unit_reward` | f64 | $r_i$ |
 | `allocated_compute` | u64 | $X_i$ |
@@ -372,15 +410,15 @@ E1/E2 两个都报，互相印证：饱和时在途时间会抬升，在途 task
 
 | # | 位置 | 改什么 | 服务 | 优先级 | 估时 |
 |---|---|---|---|---|---|
-| 1 | `nes-common/include/Metrics/`（新增） | RingBuffer、定长记录、sidecar 线程、轮转写盘、配置 | 全部 | P0 | 3–5 d |
-| 2 | `nes-query-engine/Task.hpp`、`QueryEngine.cpp` | `WorkTask` 加入队时间；`emitWork`/`addInternalTask` 打点；R1 写入 | E1/E2/A3 | P0 | 2 d |
-| 3 | `nes-query-compiler/src/Phases/PipeliningPhase.cpp`、`nes-executable/include/Pipeline.hpp` | 提取 pipeline 内 `operatorIds`（走 `getChild()` 链） | A3 | P0 | 1–2 d |
-| 4 | `nes-query-engine/RunningQueryPlan.hpp/.cpp` | 携带 `operatorIds`；`StartPipelineTask` 时写 R2 | A3 | P0 | 0.5 d |
-| 5 | `nes-query-optimizer/QueryOptimizer.hpp/.cpp` | `optimizeWithPayments(plan, queryId)`；阶段计时 R3 | C1 | P0 | 1 d |
-| 6 | `nes-query-optimizer/src/Placement/MGPAPlacement.cpp` | 支付循环写 R4（每算子 money）+ 计时 | A3/C2 | P0 | 1–2 d |
-| 7 | `nes-query-optimizer/include/Placement/PlacementInput.hpp` | `NodePayment` 增 `claimedOperators`（或单独 PaymentRecord 列表） | A3 | P0 | 0.5 d |
-| 8 | `nes-frontend/src/Statements/StatementHandler.cpp` | 把 `statement.id` 传给 `optimizeWithPayments` | C1/C2 | P0 | 0.5 d |
-| 9 | `nes-single-node-worker`、`nes-configurations` | 启动/收尾 sidecar；YAML 配置项 | 全部 | P0 | 1–2 d |
+| 1 | `nes-common/include/Metrics/`（新增） | RingBuffer、定长记录、sidecar 线程、固定文件追加写、配置 | 全部 | P0 | **已完成** |
+| 2 | `nes-query-engine/Task.hpp`、`QueryEngine.cpp` | `WorkTask` 加入队时间；worker 执行完成时写 R1 | E1/E2/A3 | P0 | **已完成** |
+| 3 | `nes-query-compiler/src/Phases/PipeliningPhase.cpp`、`nes-executable/include/Pipeline.hpp` | 提取 pipeline 内 `operatorIds`（走 `getChild()` 链） | A3 | P0 | **已完成** |
+| 4 | `nes-query-engine/RunningQueryPlan.hpp/.cpp` | 携带 `operatorIds`；`StartPipelineTask` 时写 R2 | A3 | P0 | **已完成** |
+| 5 | `nes-query-optimizer/QueryOptimizer.hpp/.cpp` | `optimizeWithPayments(plan, queryId)`；阶段计时 R3 | C1 | P0 | **已完成** |
+| 6 | `nes-query-optimizer/src/Placement/MGPAPlacement.cpp` | 支付循环写 R4（每算子 money）+ 计时 | A3/C2 | P0 | **已完成** |
+| 7 | `nes-query-optimizer/include/Placement/PlacementInput.hpp` | `NodePayment` 增 `claimedOperators`（或单独 PaymentRecord 列表） | A3 | P0 | **已完成** |
+| 8 | `nes-frontend/src/Statements/StatementHandler.cpp` | 把 `statement.id` 传给 `optimizeWithPayments` | C1/C2 | P0 | **已完成** |
+| 9 | `nes-single-node-worker`、`nes-configurations` | 启动/收尾 sidecar；YAML 配置项 | 全部 | P0 | **已完成** |
 | 10 | `scripts/experiments/`（新增） | 拓扑/负载生成、tc 整形、eBPF sidecar、汇总、画图 | E1/E2/E5/A4 | P0 | 5–7 d |
 | 11 | `docs/` | 本文档 + 运行手册 | — | P1 | 1 d |
 
@@ -403,8 +441,8 @@ E1/E2 两个都报，互相印证：饱和时在途时间会抬升，在途 task
 
 ## 6. 风险与待确认
 
-1. **`onlinetime` 语义**：本文档按「在途时长（ns）」设计。若你要的是「时刻」，字段改 `online_ts`，且 E1/E2 的曲线含义会变（变成「在途任务的时间戳分布」）。**需要确认。**
-2. **记录量 vs SLS 成本**：50k task/s/worker → 约 3.2 MB/s/worker，8 节点约 1.6 GB/h。建议 sidecar 做 1 s 聚合或 `sample_ratio=1/8`，论文里写清。
+1. **`onlinetime` 语义**：**已确认（2026-11-24）为在途时长**，即 `end_ns - enqueue_ns`，落盘字段 `onlineNs`。
+2. **记录量 vs SLS 成本**：50k task/s/worker → 约 3.2 MB/s/worker，8 节点约 1.6 GB/h。必要时在调用点采样或在 sidecar 做 1 s 聚合，论文里写清。
 3. **LogTail 轮转文件**：需确认通配目录 + 时间轮转的 inode 跟踪；不可靠则改固定文件名追加。
 4. **多查询**：`query_id` 已在记录里，分析可分离；但没有跨查询容量账本，A4 只做单查询。
 5. **α 折算系数**：A3 的「实测获利」依赖标定（每 $F_o$ 单位对应秒数），否则不可比。
@@ -425,3 +463,85 @@ E1/E2 两个都报，互相印证：饱和时在途时间会抬升，在途 task
 | B1 | $\lvert O\rvert$（≤10）× $\lvert N\rvert$（≤5） | 实例族 | 归一化 gap | 每族 50 实例 |
 | C1 | $\lvert O\rvert$（5）× $\lvert N\rvert$（4）× $\lvert N_i\rvert$（4） | — | 分阶段 ms | 20 |
 | C2 | $\lvert\mathcal A\rvert$（5） | 实例固定 | 支付 ms、重跑次数 | 20 |
+
+---
+
+## 8. 实现状态（2026-11-24）
+
+### 8.1 已落地
+
+`feat/metrics-extension` 分支上的第一块拼图：**纯库 + sidecar，不含任何引擎接线**。
+
+| 文件 | 内容 |
+|---|---|
+| `nes-common/include/Metrics/MetricsRecord.hpp` | `TaskRecord` / `PipelineRecord` / `PlacementRecord` / `PaymentRecord` / `NodeRecord` / `LossRecord`，全部 `static_assert` 为 trivially copyable |
+| `nes-common/include/Metrics/RingBuffer.hpp` | SPSC 环形缓冲；`DROP_NEWEST`（默认）/ `OVERWRITE_OLDEST`；`dropped()` / `overwritten()` 计数 |
+| `nes-common/include/Metrics/ControlRecordQueue.hpp`、`src/Metrics/ControlRecordQueue.cpp` | 控制面/流程面记录的无界、无损队列（`std::variant` + mutex/deque） |
+| `nes-common/include/Metrics/Metrics.hpp` | `MetricsConfig` + `MetricsPipeline` 门面（`start` / `stop` / `record` / `drainNow` / `lossTotals`） |
+| `nes-common/include/Metrics/MetricsSink.hpp`、`src/Metrics/MetricsSink.cpp` | JSONL 追加写：`<spool>/<nodeId>/{task,pipeline,placement,payment,node,loss}.jsonl` |
+| `nes-common/src/Metrics/Metrics.cpp` | 每线程 ring 注册、sidecar 线程、steady→wall 时间戳换算、退出前最后一次 drain |
+| `nes-query-engine/Task.hpp`、`Task.cpp` | `WorkTask::enqueueNs`：任务入队时打 steady 时间戳（指标关闭时为 0，不产生时钟开销） |
+| `nes-query-engine/QueryEngine.cpp` | worker 取出 task 后记 `startNs`，`TaskExecutionComplete` 之后写 R1（`queryId`/`nodeId`/`pipelineId`/`taskId`/`enqueueNs`/`startNs`/`endNs`/`tuples`）；`PipelineStart` 之后写 R2 |
+| `nes-executable/include/Pipeline.hpp`、`CompiledQueryPlan.hpp` | `Pipeline::getOperatorIds()`（沿 root→child 走链）；`ExecutablePipeline` 与 `CompiledQueryPlan::Sink` 携带 `PipelineOperatorSet{operatorIds, isSink}` |
+| `nes-query-compiler/.../LowerToCompiledQueryPlanPhase.cpp` | 把每个 pipeline 的算子集合挂到 `ExecutablePipeline`；sink pipeline 打 `isSink` |
+| `nes-query-engine/RunningQueryPlan.hpp/.cpp` | `RunningQueryPlanNode` 携带算子集合，供 pipeline 启动时上报 |
+| `nes-query-optimizer/include/Placement/PlacementInput.hpp` | `PlacementPhaseObserver` 接口：算法只回调阶段耗时，本身不碰 metrics |
+| `nes-query-optimizer/src/Placement/MGPAPlacement.cpp` | baseline / knapsack / payment 三段计时；支付阶段额外返回重跑次数 |
+| `nes-query-optimizer/.../PlacementMetrics.{hpp,cpp}` | 把阶段计时写成 R3，`opCount`/`nodeCount`/`tempNodeCount`/`gridSize` 从 `PlacementInput` 推导 |
+| `nes-query-optimizer/.../OperatorPlacer.cpp` | 总放置时间 + 分解时间写 `total`/`decompose`；计数来自 plan 与 worker catalog |
+| `nes-frontend/.../StatementHandler.cpp` | 把 `statement.id`（分布式 id）一路传到优化器 |
+| `nes-query-optimizer/.../PlacementInput.hpp` | `NodePayment` 增 `alphaReported`、`claimedOperators`、`paymentNs`：支付流水可拆到算子 |
+| `nes-query-optimizer/.../PlacementMetrics.cpp` | `recordPayments()`：每节点一条汇总 + 每个被认领算子一条，`money = r_i·F_o` |
+| `nes-configurations/.../ExperimentMetricsConfiguration.{hpp,cpp}` | `experiment_metrics` 配置段（enabled / spool_directory / node_id / node_ordinal / drain_interval_ms），挂在 `worker.` 与 `optimizer.` 下 |
+| `nes-common/.../MetricsRuntime.{hpp,cpp}` | 进程级启停：`start(config, nodeRecord)` + `stop()`，启动时写一条 R0 |
+| `nes-single-node-worker/.../SingleNodeWorkerStarter.cpp` | worker 启动时按 `worker.experiment_metrics` 拉起 sidecar，退出前 flush |
+| `nes-frontend/apps/cli/CLIStarter.cpp` | 协调器按 `optimizer.experiment_metrics` 拉起 sidecar |
+
+设计取舍（与 §1 的差异都记录在这里）：
+
+1. **门面类叫 `MetricsPipeline`**，不是 `Metrics`：`NES::Metrics` 已经是命名空间，同名会与类名冲突。
+2. **每线程 buffer 按「配置代」重建**：`start()` 会递增代际并清空 registry，线程下次 `record()` 时用新容量重建；旧 buffer 由 thread-local 的 `shared_ptr` 保活，不会出现悬垂指针。
+3. **没有实现采样与聚合**：先把原始记录落盘，量太大时再在调用点采样。
+4. **`queryId` 是 40 字节定长字符串**（见 §2）：NES 没有数值 query id，用字符串才能跨 worker / 协调器 join。
+5. **入队时间戳只在指标开启时才取**：`WorkTask` 构造里先查 `running()`，关闭时热路径只多一次原子读。
+
+### 8.2 测试
+
+| 测试 | 覆盖 |
+|---|---|
+| `ControlRecordQueueTest`（3 个） | 记录按序入队/出队、类型保持、空队列语义 |
+| `MetricsRingBufferTest`（6 个） | 顺序、空环、`DROP_NEWEST` 丢 2 条、`OVERWRITE_OLDEST` 保留最新、容量向上取 2 的幂、20 万条 SPSC 并发无丢失无乱序 |
+| `MetricsSinkTest`（8 个） | task 行字段、跨两次 start/stop 追加到同一文件、pipeline 的 `operatorIds`、placement/payment 字段、node 的 host、丢记录写 `loss.jsonl`、关闭时不产生文件、**task 环溢出时控制面记录一条不丢** |
+| `MetricsSmokeTest`（2 个） | **sidecar 自动 drain**（不调 `drainNow`，5 ms 后文件里已有 100 行）；**4 线程 × 5000 条**全量落盘且 `lossTotals()` 为 0 |
+| `MetricsIntegrationTest`（1 个，`nes-query-engine`） | **真跑一个查询**：TestingHarness 起引擎、注入数据、等 sink 收到 buffer，校验 `task.jsonl` 里每条记录的 `queryId` 是分布式 id（不是本地 UUID）、`enqueueNs ≤ startNs ≤ endNs`、`onlineNs == endNs - enqueueNs`，且每个执行过的 pipeline 都有对应的 `pipeline.jsonl` 记录 |
+| `PipeliningPhaseFanOutTest.PipelineOperatorIdsAreUniqueAcrossThePlan`（1 个，`nes-query-compiler`） | 走真实 PipeliningPhase：每个 pipeline 的算子集合非空、全计划内不重复、sink 算子只出现在 sink pipeline、中间算子被某个 pipeline 认领 |
+| `MGPAPlacementTest.ReportsPhaseTimingsToTheObserver`（1 个） | 算法按 baseline → knapsack → payment 顺序回调；只有 payment 有重跑（9 次） |
+| `PlacementMetricsTest`（4 个，`nes-query-optimizer`） | 另含 `PlacementOperatorCountTest`：计划里的算子计数（回归 `getRootOperators()` 的悬垂临时量崩溃） | 开启指标后写 3 条 R3：`queryId`、`opCount`/`nodeCount`/`tempNodeCount`、`gridSize`、`reruns`、`durationNs` 全部正确；R4 写出「1 条汇总 + 每个认领算子 1 条」，`money`、`nodeTotal`、`alphaReported`、`paymentMs` 正确；指标关闭时一个文件都不落 |
+| `MGPAPlacementTest.PaymentRemembersClaimedOperatorsAndBid` | 支付账本带上报价 α 和被认领算子（A3 拆分依据） |
+| `MetricsRuntimeTest`（2 个，`nes-common`） | 开启时写一条 `node.jsonl`（nodeId/host/kind/F_n/M_n/α），关闭时一个文件都不落 |
+| `ExperimentMetricsConfigurationTest`（3 个，`nes-query-optimizer`） | `optimizer.experiment_metrics.*` 与 `worker.experiment_metrics.*` 都能解析；**旧配置（没有该段）仍能解析且默认关闭** |
+
+构建与运行（在开发容器里，宿主机不需要装工具链）：
+
+```bash
+docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD:$PWD" \
+  -w "$PWD" nebulastream/nes-development:local \
+  bash -lc 'cmake --build cmake-build-debug -j 16 \
+    --target metrics-ring-buffer-test metrics-sink-test metrics-smoke-test'
+
+docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD:$PWD" \
+  -w "$PWD/cmake-build-debug" nebulastream/nes-development:local \
+  bash -lc 'ctest -R Metrics --output-on-failure'
+```
+
+当前结果：**44/44**（16 metrics + 2 runtime + 20 `MGPAPlacementTest` + 6 `PlacementMetricsTest`/配置解析）；`PipeliningPhaseFanOutTest` 9/9、前端 20/20、引擎回归 40/40 均无回归。另外做了一次**进程级冒烟**：用 `--worker.experiment_metrics.*` 启动 worker，`node.jsonl` 里出现 `nodeId:5` 的那条记录，六个固定文件都创建成功。
+
+### 8.3 下一步
+
+1. ~~`QueryEngine` 接线（改造清单 #2）~~ 已完成；
+2. ~~`PipeliningPhase` → `RunningQueryPlanNode` 的 `operatorIds`（#3、#4）~~ 已完成；
+3. ~~优化器 `optimizeWithPayments(plan, queryId)` 与阶段计时（#5、#8）~~ 已完成；
+4. ~~支付循环的每算子 money（#6、#7）~~ 已完成；
+5. ~~worker / coordinator 启动 sidecar 与 YAML 配置（#9）~~ 已完成。
+
+改造清单 1–9 已全部落地；剩下 #10（`scripts/experiments/` 脚手架：拓扑/负载生成、tc 整形、eBPF 网络 sidecar、汇总与画图）和 #11（运行手册）。

@@ -173,7 +173,8 @@ Schema<QualifiedErasedConfigField, Ordered> WorkerConfiguration::getConfigSchema
         DUMP_COMPILATION_RESULT,
         DUMP_GRAPH,
         NODE_KIND,
-        ENERGY_COEFFICIENT);
+        ENERGY_COEFFICIENT,
+        ExperimentMetricsConfiguration::getConfigSchema());
 }
 
 WorkerConfiguration WorkerConfiguration::fromConfig(const InstantiatedConfig& config)
@@ -189,6 +190,7 @@ WorkerConfiguration WorkerConfiguration::fromConfig(const InstantiatedConfig& co
         config.get(DUMP_COMPILATION_RESULT),
         config.get(DUMP_GRAPH),
         config.get(NODE_KIND),
-        config.get(ENERGY_COEFFICIENT)};
+        config.get(ENERGY_COEFFICIENT),
+        ExperimentMetricsConfiguration::fromConfig(config)};
 }
 }

@@ -15,12 +15,14 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <tuple>
 #include <utility>
 #include <variant>
 #include <Identifiers/Identifiers.hpp>
 #include <Identifiers/NESStrongType.hpp>
+#include <Metrics/MetricsTypes.hpp>
 #include <Runtime/TupleBuffer.hpp>
 #include <Util/Logger/Logger.hpp>
 #include <Util/TypeTraits.hpp>
@@ -133,6 +135,8 @@ struct WorkTask : BaseTask
     std::weak_ptr<RunningQueryPlanNode> pipeline;
     PipelineId pipelineId = INVALID<PipelineId>;
     TupleBuffer buf;
+    /// Steady-clock time at which the task entered the queue, or INVALID when the metrics pipeline is off.
+    Metrics::MetricTimestampNs enqueueNs{Metrics::MetricTimestampNs::INVALID};
 };
 
 struct StartPipelineTask : BaseTask

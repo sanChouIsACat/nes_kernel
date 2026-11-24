@@ -15,6 +15,7 @@ add_source_files(nes-configurations
         ConfigLiteral.cpp
         ConfigParsing.cpp
         ConfigResolution.cpp
+        ExperimentMetricsConfiguration.cpp
         InstantiatedConfigValue.cpp
 )
 

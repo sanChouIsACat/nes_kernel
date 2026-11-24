@@ -33,6 +33,7 @@
 #include <Identifiers/Identifiers.hpp>
 #include <Identifiers/NESStrongType.hpp>
 #include <Listeners/AbstractQueryStatusListener.hpp>
+#include <Metrics/Metrics.hpp>
 #include <Runtime/AbstractBufferProvider.hpp>
 #include <Runtime/Execution/OperatorHandler.hpp>
 #include <Runtime/QueryTerminationType.hpp>
@@ -68,6 +69,56 @@ namespace
 /// tasks to make progress.
 constexpr auto PIPELINE_STOP_BACKOFF_INTERVAL = std::chrono::milliseconds(25);
 constexpr auto PIPELINE_STOP_BACKOFF_THRESHOLD = 2;
+
+/// Copies the stream query id into a record field. The distributed id identifies the query across all workers, while
+/// the worker-local id is only meaningful on this worker and therefore never recorded.
+void copyQueryId(char (&field)[Metrics::QUERY_ID_LENGTH], const QueryId& queryId)
+{
+    Metrics::assignQueryId(field, queryId.getDistributedQueryId().view());
+}
+
+/// Emits the operator set of one pipeline, once, when the pipeline starts.
+void recordPipelineMetrics(const QueryId& queryId, const PipelineId pipelineId, const PipelineOperatorSet& operators)
+{
+    auto& metrics = Metrics::MetricsPipeline::instance();
+    Metrics::PipelineRecord record;
+    record.nodeId = metrics.nodeOrdinal();
+    copyQueryId(record.queryId, queryId);
+    record.pipelineId = pipelineId;
+    record.timeNs = Metrics::steadyNowNs();
+    record.isSink = operators.isSink;
+    const auto count = std::min<size_t>(operators.operatorIds.size(), Metrics::MAX_OPERATORS_PER_PIPELINE);
+    record.operatorCount = Metrics::MetricOperatorCount{static_cast<uint32_t>(count)};
+    record.truncated = operators.operatorIds.size() > count;
+    for (size_t index = 0; index < count; ++index)
+    {
+        record.operatorIds[index] = operators.operatorIds[index];
+    }
+    metrics.record(record);
+}
+
+/// Emits the task record of one finished task. Only called when the metrics pipeline is running.
+void recordTaskMetrics(
+    const WorkTask& task,
+    const PipelineId pipelineId,
+    const TaskId taskId,
+    const Metrics::MetricTimestampNs startNs,
+    const Metrics::MetricTimestampNs endNs,
+    const Metrics::MetricTupleCount tuples)
+{
+    auto& metrics = Metrics::MetricsPipeline::instance();
+    Metrics::TaskRecord record;
+    record.nodeId = metrics.nodeOrdinal();
+    copyQueryId(record.queryId, task.queryId);
+    record.pipelineId = pipelineId;
+    record.taskId = Metrics::MetricTaskId{static_cast<uint64_t>(taskId.getRawValue())};
+    /// A task that was queued before the metrics pipeline started has no enqueue stamp; fall back to the start time.
+    record.enqueueNs = task.enqueueNs == Metrics::MetricTimestampNs{Metrics::MetricTimestampNs::INVALID} ? startNs : task.enqueueNs;
+    record.startNs = startNs;
+    record.endNs = endNs;
+    record.tuples = tuples;
+    metrics.record(record);
+}
 
 /// This function is unsafe because it requires the lifetime of the RunningQueryPlanNode exceed the lifetime of the callback
 auto injectQueryFailureUnsafe(RunningQueryPlanNode& node, TaskCallback::onFailure failure)
@@ -496,6 +547,9 @@ bool ThreadPool::WorkerThread::operator()(WorkTask& task) const
     const auto taskId = TaskId(pool.taskIdCounter++);
     if (auto pipeline = task.pipeline.lock())
     {
+        const auto metricsEnabled = Metrics::MetricsPipeline::instance().running();
+        const auto tupleCount = Metrics::MetricTupleCount{static_cast<uint32_t>(task.buf.getNumberOfTuples())};
+        const auto startNs = metricsEnabled ? Metrics::steadyNowNs() : Metrics::MetricTimestampNs{Metrics::MetricTimestampNs::INVALID};
         ENGINE_LOG_DEBUG("Handle Task for {}-{}. Tuples: {}", task.queryId, pipeline->id, task.buf.getNumberOfTuples());
         std::optional<std::pair<TupleBuffer, std::chrono::milliseconds>> requiresTaskRepetition;
         DefaultPEC pec(
@@ -543,6 +597,10 @@ bool ThreadPool::WorkerThread::operator()(WorkTask& task) const
         }
 
         pool.statistic->onEvent(TaskExecutionComplete{WorkerThread::id, task.queryId, pipeline->id, taskId});
+        if (metricsEnabled)
+        {
+            recordTaskMetrics(task, pipeline->id, taskId, startNs, Metrics::steadyNowNs(), tupleCount);
+        }
         return true;
     }
 
@@ -587,6 +645,10 @@ bool ThreadPool::WorkerThread::operator()(StartPipelineTask& startPipeline) cons
             });
         pipeline->stage->start(pec);
         pool.statistic->onEvent(PipelineStart{WorkerThread::id, startPipeline.queryId, pipeline->id});
+        if (Metrics::MetricsPipeline::instance().running())
+        {
+            recordPipelineMetrics(startPipeline.queryId, pipeline->id, pipeline->operators);
+        }
         return true;
     }
 

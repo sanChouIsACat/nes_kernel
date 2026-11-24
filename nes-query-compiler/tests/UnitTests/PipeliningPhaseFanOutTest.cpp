@@ -21,6 +21,8 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <ranges>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -500,4 +502,62 @@ TEST_F(PipeliningPhaseFanOutTest, FanInMergePointUnchanged)
 }
 
 }
+
+/// The metrics pipeline reports, per pipeline, which operators ran. This asserts what that report must satisfy:
+/// every pipeline names at least one operator, no operator is claimed by two pipelines, and the sink operator is
+/// named by exactly the sink pipeline.
+TEST_F(PipeliningPhaseFanOutTest, PipelineOperatorIdsAreUniqueAcrossThePlan)
+{
+    auto src = makeSourceWrapper();
+    auto consumer = makeIntermediateWrapper();
+    auto sink = makeSinkWrapper();
+    consumer->addChild(src);
+    sink->addChild(consumer);
+
+    const auto plan = pipeline(sink);
+
+    const auto sinkOperatorId = sink->getPhysicalOperator().getId();
+    const auto consumerOperatorId = consumer->getPhysicalOperator().getId();
+
+    std::set<OperatorId> allOperatorIds;
+    std::set<const Pipeline*> visited;
+    size_t sinkPipelines = 0;
+    std::vector<std::shared_ptr<Pipeline>> worklist = plan->getPipelines();
+    while (not worklist.empty())
+    {
+        const auto current = worklist.back();
+        worklist.pop_back();
+        if (not visited.insert(current.get()).second)
+        {
+            continue;
+        }
+
+        const auto ids = current->getOperatorIds();
+        EXPECT_FALSE(ids.empty());
+        for (const auto& id : ids)
+        {
+            EXPECT_TRUE(allOperatorIds.insert(id).second) << "operator " << id << " is reported by two pipelines";
+        }
+
+        if (current->isSinkPipeline())
+        {
+            ++sinkPipelines;
+            EXPECT_TRUE(std::ranges::find(ids, sinkOperatorId) != ids.end());
+        }
+        else
+        {
+            EXPECT_TRUE(std::ranges::find(ids, sinkOperatorId) == ids.end());
+        }
+
+        for (const auto& successor : current->getSuccessors())
+        {
+            worklist.push_back(successor);
+        }
+    }
+
+    EXPECT_EQ(sinkPipelines, 1U);
+    EXPECT_TRUE(allOperatorIds.contains(consumerOperatorId));
+    EXPECT_TRUE(allOperatorIds.contains(sinkOperatorId));
+}
+
 }

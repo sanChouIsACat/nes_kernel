@@ -31,6 +31,8 @@
 #include <Configurations/ConfigParsing.hpp>
 #include <Configurations/Util.hpp>
 #include <Identifiers/Identifiers.hpp>
+#include <Metrics/Metrics.hpp>
+#include <Metrics/MetricsRuntime.hpp>
 #include <Plugins/BuiltinPlugins.hpp>
 #include <Util/Files.hpp>
 #include <Util/Logger/LogLevel.hpp>
@@ -173,6 +175,28 @@ NES::Thread terminationThread(const sigset_t terminationSignals)
             cleanup.requestTermination(signal);
         }};
 }
+
+NES::Metrics::MetricsConfig toMetricsConfig(const NES::ExperimentMetricsConfiguration& configuration)
+{
+    NES::Metrics::MetricsConfig config;
+    config.enabled = configuration.enabled;
+    config.spoolDirectory = configuration.spoolDirectory;
+    config.nodeId = configuration.nodeId;
+    config.nodeOrdinal = NES::Metrics::MetricNodeId{static_cast<uint32_t>(configuration.nodeOrdinal)};
+    config.drainInterval = std::chrono::milliseconds(configuration.drainIntervalMs);
+    return config;
+}
+
+NES::Metrics::NodeRecord nodeRecordOf(const NES::WorkerConfiguration& worker, const std::string& dataAddress)
+{
+    NES::Metrics::NodeRecord record;
+    std::strncpy(record.host, dataAddress.c_str(), NES::Metrics::HOST_NAME_LENGTH - 1);
+    record.temporary = worker.nodeKind == NES::NodeKind::TEMPORARY;
+    record.computeCapacity = NES::ComputeCapacity{worker.queryEngine.numberOfWorkerThreads};
+    record.memoryCapacity = NES::MemoryCapacity{worker.totalMemoryInBytes};
+    record.alpha = worker.energyCoefficient;
+    return record;
+}
 }
 
 int main(const int argc, const char* argv[])
@@ -268,6 +292,9 @@ int main(const int argc, const char* argv[])
         }
         /// Changing the level in place keeps the logger object the Rust network layer is bound to.
         NES::Logger::getInstance()->changeLogLevel(logLevel);
+        NES::Metrics::MetricsRuntime::start(
+            toMetricsConfig(configuration.workerConfiguration.experimentMetrics),
+            nodeRecordOf(configuration.workerConfiguration, configuration.dataAddress));
         {
             NES::Thread::initializeThread(NES::Host(configuration.dataAddress), "main");
             /// Has to happen before the server is built and at most once per process. gRPC takes ownership of the callbacks.
@@ -298,6 +325,8 @@ int main(const int argc, const char* argv[])
             {
                 return *terminationSignal;
             }
+            /// Flush the metrics spool before the process exits instead of relying on static destruction.
+            NES::Metrics::MetricsRuntime::stop();
             NES_INFO("GRPC Server was shutdown. Terminating the SingleNodeWorker");
         }
         return 0;

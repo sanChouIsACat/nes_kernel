@@ -20,10 +20,10 @@
 namespace NES
 {
 
-OptimizationResult QueryOptimizer::optimizeWithPayments(LogicalPlan plan) const
+OptimizationResult QueryOptimizer::optimizeWithPayments(LogicalPlan plan, std::optional<DistributedQueryId> queryId) const
 {
     plan = ruleBasedOptimization.optimize(std::move(plan));
-    auto result = operatorPlacement.placeWithPayments(std::move(plan));
+    auto result = operatorPlacement.placeWithPayments(std::move(plan), std::move(queryId));
     return OptimizationResult{std::move(result.plan), std::move(result.payments)};
 }
 

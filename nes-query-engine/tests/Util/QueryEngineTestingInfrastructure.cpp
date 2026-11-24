@@ -63,9 +63,14 @@ namespace NES
 
 namespace
 {
-QueryId randomQueryId()
+QueryId randomQueryId(const std::optional<DistributedQueryId>& distributedId = std::nullopt)
 {
-    return QueryId::createLocal(LocalQueryId(generateUUID()));
+    const auto localQueryId = LocalQueryId(generateUUID());
+    if (distributedId.has_value())
+    {
+        return QueryId::create(localQueryId, *distributedId);
+    }
+    return QueryId::createLocal(localQueryId);
 }
 }
 
@@ -293,9 +298,10 @@ QueryPlanBuilder TestingHarness::buildNewQuery() const
     return QueryPlanBuilder{lastIdentifier, lastPipelineIdCounter, lastOriginIdCounter};
 }
 
-std::unique_ptr<ExecutableQueryPlan> TestingHarness::addNewQuery(QueryPlanBuilder&& builder)
+std::unique_ptr<ExecutableQueryPlan>
+TestingHarness::addNewQuery(QueryPlanBuilder&& builder, std::optional<DistributedQueryId> distributedId)
 {
-    const auto queryId = randomQueryId();
+    const auto queryId = randomQueryId(distributedId);
     queryIds.push_back(queryId);
     lastIdentifier = builder.nextIdentifier;
     lastOriginIdCounter = builder.originIdCounter;

@@ -13,3 +13,8 @@
 add_subdirectory(Util)
 add_nes_unit_test(identifier-test "IdentifierTest.cpp")
 add_nes_unit_test(timestamp-test "TimestampTest.cpp")
+add_nes_unit_test(metrics-ring-buffer-test "MetricsRingBufferTest.cpp")
+add_nes_unit_test(metrics-sink-test "MetricsSinkTest.cpp")
+add_nes_unit_test(metrics-smoke-test "MetricsSmokeTest.cpp")
+add_nes_unit_test(metrics-runtime-test "MetricsRuntimeTest.cpp")
+add_nes_unit_test(control-record-queue-test "ControlRecordQueueTest.cpp")
