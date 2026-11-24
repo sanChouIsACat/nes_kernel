@@ -31,7 +31,8 @@ import sys
 from collections import defaultdict
 from pathlib import Path
 
-INVALID_OPERATOR_ID = (1 << 64) - 1
+# `OperatorId`'s invalid value; summary payment rows carry it instead of an operator id.
+INVALID_OPERATOR_ID = 0
 NANOSECONDS_PER_MILLISECOND = 1_000_000.0
 
 

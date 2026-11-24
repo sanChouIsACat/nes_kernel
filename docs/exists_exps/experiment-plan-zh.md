@@ -542,14 +542,14 @@ docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD:$PWD" \
 |---|---|---|
 | `generate_topology.py` | 生成拓扑 YAML：STABLE/TEMPORARY 节点、逐边带宽、`optimizer.experiment_metrics` | E1/E2/C1/C2 |
 | `shape_links.sh` | 在 worker 容器内用 `tc`/`netem` 整形，让模型里的慢链路真的慢 | E2 |
-| `net_bytes_sidecar.py` | 采样 `ss -tin`，按对端聚合字节数并写 `net.jsonl`（R5） | E5 |
+| `net_bytes_sidecar.py` | bpftrace 挂 `tcp_sendmsg`/`kretprobe:tcp_sendmsg`，按目的地址聚合字节数并写 `net.jsonl`（R5）；`--backend ss` 为无权限时的回退 | E5 |
 | `summarize_spool.py` | 把 `<spool>/<node>/*.jsonl` 聚合成 task / pipeline / placement / payment / loss 汇总 | 全部 |
 
 `README.md` 里有完整的运行步骤（生成拓扑 → 启动 worker → 整形 → 跑查询 → 采网络 → 汇总）和 spool 文件说明。
 
-**测试**：21 个纯 Python 用例（`python3 -m unittest discover -s scripts/experiments/tests`），覆盖拓扑渲染与参数校验、百分位聚合、`ss` 解析、对端映射、增量换算、落盘。`scripts/check_preamble.py` 通过。
+**测试**：27 个纯 Python 用例（`python3 -m unittest discover -s scripts/experiments/tests`），覆盖拓扑渲染与参数校验、百分位聚合、`ss` 解析、bpftrace 输出解析与地址换算、后端选择、对端映射、增量换算、落盘（含用假 `bpftrace` 的端到端用例）。`scripts/check_preamble.py` 通过。
 
-**已知缺口**：网络采集是 per-socket 的 `ss` 版本而非 eBPF，看不到未建立 TCP 连接的流量；还没有画图脚本（汇总 JSON 直接喂给分析 notebook）。
+**已知缺口**：eBPF 程序只归属 IPv4 目的地址（IPv6 走 `skc_v6_daddr`，当前读作 `0.0.0.0` 被跳过）；需要 bpftrace + 内核 BTF + BPF 权限。还没有画图脚本（汇总 JSON 直接喂给分析 notebook）。
 
 ### 8.4 下一步
 

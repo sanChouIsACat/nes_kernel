@@ -23,7 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import summarize_spool
 
-INVALID_OPERATOR_ID = (1 << 64) - 1
+INVALID_OPERATOR_ID = 0
 
 
 def task_record(online_ns: int, exec_ns: int, tuples: int) -> dict:

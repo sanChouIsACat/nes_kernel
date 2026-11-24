@@ -8,7 +8,7 @@ only generate inputs and read the metrics spool that the engine's sidecar writes
 |---|---|---|
 | `generate_topology.py` | writes a topology YAML with STABLE/TEMPORARY workers, per-link bandwidth and the `experiment_metrics` sections | E1, E2, C1, C2 |
 | `shape_links.sh` | shapes a worker container's egress with `tc`/`netem`, so that a modelled slow link is also physically slow | E2 |
-| `net_bytes_sidecar.py` | samples `ss -tin` next to the engine and writes per-peer `net` records | E5 |
+| `net_bytes_sidecar.py` | eBPF (bpftrace) counters on `tcp_sendmsg`, aggregated per destination, written as `net` records; `ss` fallback | E5 |
 | `summarize_spool.py` | aggregates `<spool>/<node>/*.jsonl` into task, pipeline, placement, payment and loss summaries | all |
 
 ## Running a run
@@ -32,8 +32,11 @@ nes-single-node-worker -- --grpc="[::]:8080" \
 # 4. run the query through the CLI; its topology carries the coordinator metrics section
 nes-cli query --topology topology.yaml "SELECT ..."
 
-# 5. collect network bytes next to every worker (E5)
-./scripts/experiments/net_bytes_sidecar.py --node worker-1 --spool /var/log/nes-experiments --interval 1
+# 5. collect network bytes next to every worker (E5); eBPF by default
+./scripts/experiments/net_bytes_sidecar.py --node worker-1 --spool /var/log/nes-experiments
+
+#    without bpftrace / BPF privileges, fall back to per-socket counters
+./scripts/experiments/net_bytes_sidecar.py --node worker-1 --spool /var/log/nes-experiments --backend ss
 
 # 6. summarize
 ./scripts/experiments/summarize_spool.py --spool /var/log/nes-experiments --format json
@@ -41,6 +44,21 @@ nes-cli query --topology topology.yaml "SELECT ..."
 
 Throughput itself is measured at the source (input tuples / wall time), so it needs no engine-side metric. The
 in-flight time (`onlineNs`) and per-pipeline execution time (`execNs`) come from the `task` records.
+
+### Network collection
+
+`net_bytes_sidecar.py` traces `tcp_sendmsg` / `kretprobe:tcp_sendmsg` with bpftrace and sums the returned byte counts
+per destination address; every second it dumps the map (the sentinel `--nes-flush--` marks the end of a sample) and
+clears it. One record per destination and second is appended to `<spool>/<node>/net.jsonl`.
+
+Prerequisites:
+
+- `bpftrace` (>= 0.14) on the worker host and kernel BTF (`/sys/kernel/btf/vmlinux`);
+- BPF privileges: run as root, or grant `CAP_BPF` + `CAP_PERFMON`.
+
+Limitations: the destination is read from `skc_daddr`, i.e. IPv4 only — IPv6 sockets read as `0.0.0.0` and are
+skipped. The `ss` backend (`--backend ss`) needs no privileges but only sees sockets that are open at sample time;
+it is a fallback, not the experiment path.
 
 ## Spool layout
 
@@ -70,6 +88,5 @@ The tests cover the pure parts: topology rendering and validation, percentile ag
 
 ## Known gaps
 
-- `net_bytes_sidecar.py` reads `ss -tin`, i.e. per-socket byte counters, not per-interface eBPF counters. It is enough
-  for E5's "bytes per peer" but it cannot see packets that never establish a TCP connection.
+- The eBPF program attributes IPv4 destinations only. IPv6 traffic is not reported (it would need `skc_v6_daddr`).
 - There is no plotting script yet: the summary JSON is meant to be fed to the analysis notebook.
