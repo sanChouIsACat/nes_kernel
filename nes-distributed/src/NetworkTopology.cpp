@@ -34,7 +34,8 @@ std::ostream& operator<<(std::ostream& os, const NetworkTopology::Path& path)
     return os << fmt::format("Path [{}]", fmt::join(path.path, " -> "));
 }
 
-void NetworkTopology::addNode(const NodeId& id, const std::vector<NodeId>& downstreamNodes)
+void NetworkTopology::addNode(
+    const NodeId& id, const std::vector<NodeId>& downstreamNodes, const std::map<NodeId, Bandwidth>& downstreamBandwidth)
 {
     /// Check for self-reference
     for (const auto& downstreamNode : downstreamNodes)
@@ -47,6 +48,15 @@ void NetworkTopology::addNode(const NodeId& id, const std::vector<NodeId>& downs
 
     /// Insert node with downstream connections
     dag.emplace(id, Node{.upstreamNodes = {}, .downstreamNodes = downstreamNodes});
+
+    /// Store the bandwidth for every declared outgoing edge that has one.
+    for (const auto& downstreamNode : downstreamNodes)
+    {
+        if (const auto it = downstreamBandwidth.find(downstreamNode); it != downstreamBandwidth.end())
+        {
+            edgeBandwidth.insert_or_assign({id, downstreamNode}, it->second);
+        }
+    }
 
     /// Update existing downstream nodes to include this node as upstream
     for (const auto& downstreamNode : downstreamNodes)
@@ -86,6 +96,7 @@ void NetworkTopology::addNode(const NodeId& id, const std::vector<NodeId>& downs
                     std::erase(dag[downstream].upstreamNodes, id);
                 }
             }
+            std::erase_if(edgeBandwidth, [&id](const auto& entry) { return entry.first.first == id || entry.first.second == id; });
             dag.erase(id);
             throw InvalidTopology("Adding node [{}] would create a cycle in the topology", id);
         }
@@ -121,7 +132,17 @@ void NetworkTopology::removeNode(const NodeId& id)
         }
     }
 
+    std::erase_if(edgeBandwidth, [&id](const auto& entry) { return entry.first.first == id || entry.first.second == id; });
     dag.erase(id);
+}
+
+Bandwidth NetworkTopology::bandwidthOf(const NodeId& from, const NodeId& to) const
+{
+    if (const auto it = edgeBandwidth.find({from, to}); it != edgeBandwidth.end())
+    {
+        return it->second;
+    }
+    return Bandwidth{0};
 }
 
 std::vector<NetworkTopology::NodeId> NetworkTopology::getUpstreamNodesOf(const NodeId& node) const

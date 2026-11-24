@@ -184,7 +184,12 @@ std::vector<NES::Statement> loadStatements(const NES::Test::QueryConfig& topolog
                 .dataAddress = dataAddress.value_or(host),
                 .maxOperators = maxOperators,
                 .downstream = downstream,
-                .config = {}});
+                .config = {},
+                .nodeKind = std::nullopt,
+                .computeCapacity = std::nullopt,
+                .memoryCapacity = std::nullopt,
+                .energyCoefficient = std::nullopt,
+                .downstreamBandwidth = {}});
     }
     for (const auto& [name, schemaFields] : logical)
     {

@@ -20,6 +20,7 @@
 #include <Schema/Schema.hpp>
 #include <Schema/SchemaFwd.hpp>
 #include <Util/DumpMode.hpp>
+#include <Util/WorkerResources.hpp>
 #include <QueryEngineConfiguration.hpp>
 #include <QueryExecutionConfiguration.hpp>
 #include <WorkerNetworkConfiguration.hpp>
@@ -41,7 +42,9 @@ struct WorkerConfiguration
         uint64_t bufferAlignmentInBytes,
         uint64_t defaultMaxInflightBuffers,
         DumpMode::Options dumpQueryCompilationIR,
-        bool dumpGraph)
+        bool dumpGraph,
+        NodeKind nodeKind,
+        Coefficient energyCoefficient)
         : queryEngine(queryEngine)
         , defaultQueryExecution(defaultQueryExecution)
         , network(network)
@@ -51,6 +54,8 @@ struct WorkerConfiguration
         , defaultMaxInflightBuffers(defaultMaxInflightBuffers)
         , dumpQueryCompilationIR(dumpQueryCompilationIR)
         , dumpGraph(dumpGraph)
+        , nodeKind(nodeKind)
+        , energyCoefficient(energyCoefficient)
     {
     }
 
@@ -77,6 +82,13 @@ struct WorkerConfiguration
     DumpMode::Options dumpQueryCompilationIR;
 
     bool dumpGraph;
+
+    /// Placement mechanism fields. STABLE workers are owned by the platform; TEMPORARY workers join on demand and
+    /// report a per-unit cost. See Util/WorkerResources.hpp.
+    NodeKind nodeKind;
+
+    /// alpha: per-unit energy/cost coefficient of a TEMPORARY worker.
+    Coefficient energyCoefficient;
 
     static WorkerConfiguration fromConfig(const InstantiatedConfig& config);
 };

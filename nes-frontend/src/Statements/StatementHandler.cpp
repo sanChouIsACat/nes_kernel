@@ -503,6 +503,25 @@ std::expected<CreateWorkerStatementResult, Exception> TopologyStatementHandler::
         return std::unexpected{InvalidConfigParameter(std::move(errorString))};
     }
 
+    auto kind = NodeKind::STABLE;
+    if (statement.nodeKind.has_value())
+    {
+        if (*statement.nodeKind == "TEMPORARY")
+        {
+            kind = NodeKind::TEMPORARY;
+        }
+        else if (*statement.nodeKind != "STABLE")
+        {
+            return std::unexpected{InvalidTopology("Unknown worker node kind '{}'", *statement.nodeKind)};
+        }
+    }
+
+    std::map<Host, Bandwidth> downstreamBandwidth;
+    for (const auto& [downstreamHost, bandwidth] : statement.downstreamBandwidth)
+    {
+        downstreamBandwidth.emplace(Host(downstreamHost), bandwidth);
+    }
+
     auto added = workerCatalog->addWorker(
         Host(statement.host),
         statement.dataAddress,
@@ -510,11 +529,23 @@ std::expected<CreateWorkerStatementResult, Exception> TopologyStatementHandler::
                                            : Capacity(CapacityKind::Unlimited{}),
         statement.downstream | std::views::transform([](auto downstream) { return Host(std::move(downstream)); })
             | std::ranges::to<std::vector>(),
-        createConfigLiteralSchema(std::move(configLiterals)));
+        createConfigLiteralSchema(std::move(configLiterals)),
+        kind,
+        statement.computeCapacity.value_or(ComputeCapacity{0}),
+        statement.memoryCapacity.value_or(MemoryCapacity{0}),
+        statement.energyCoefficient.value_or(Coefficient{0.0}),
+        downstreamBandwidth);
     if (!added)
     {
         return std::unexpected(InvalidTopology("Duplicate worker host '{}'", statement.host));
     }
+    NES_DEBUG(
+        "Registered worker {} with kind={}, F_n={}, M_n={}, alpha={}",
+        statement.host,
+        kind == NodeKind::TEMPORARY ? "TEMPORARY" : "STABLE",
+        statement.computeCapacity.value_or(ComputeCapacity{0}).getRawValue(),
+        statement.memoryCapacity.value_or(MemoryCapacity{0}).getRawValue(),
+        statement.energyCoefficient.value_or(Coefficient{0.0}).getRawValue());
     return CreateWorkerStatementResult{Host(statement.host)};
 }
 

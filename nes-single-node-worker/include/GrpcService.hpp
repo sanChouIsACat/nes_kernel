@@ -39,6 +39,9 @@ public:
 
     grpc::Status RequestVersion(grpc::ServerContext* context, const google::protobuf::Empty* request, VersionResponse* response) override;
 
+    grpc::Status
+    RequestWorkerConfig(grpc::ServerContext* context, const google::protobuf::Empty* request, WorkerConfigReply* response) override;
+
     explicit GRPCServer(SingleNodeWorker&& delegate) : delegate(std::move(delegate)) { }
 
 private:

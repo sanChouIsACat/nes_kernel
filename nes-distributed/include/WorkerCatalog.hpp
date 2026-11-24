@@ -16,6 +16,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <optional>
 #include <string>
 #include <unordered_map>
@@ -52,7 +53,16 @@ public:
         std::string dataAddress,
         Capacity maxOperators,
         const std::vector<Host>& downstream,
-        Schema<LiteralConfigValue, Ordered> config = {}); /// NOLINT(fuchsia-default-arguments-declarations)
+        Schema<LiteralConfigValue, Ordered> config = {},
+        NodeKind kind = NodeKind::STABLE,
+        ComputeCapacity computeCapacity = ComputeCapacity{0},
+        MemoryCapacity memoryCapacity = MemoryCapacity{0},
+        Coefficient energyCoefficient = Coefficient{0.0},
+        const std::map<Host, Bandwidth>& downstreamBandwidth = {}); /// NOLINT(fuchsia-default-arguments-declarations)
+
+    /// Adds a fully populated worker config. This is the path used by the topology pull and by tests that
+    /// care about the placement fields.
+    bool addWorker(const WorkerConfig& config);
     std::optional<WorkerConfig> removeWorker(const Host& hostAddr);
     [[nodiscard]] std::optional<WorkerConfig> getWorker(const Host& hostAddr) const;
     [[nodiscard]] size_t size() const;

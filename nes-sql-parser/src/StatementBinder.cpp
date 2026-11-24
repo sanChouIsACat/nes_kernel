@@ -201,7 +201,12 @@ public:
             .dataAddress = std::move(dataAddress),
             .maxOperators = maxOperators,
             .downstream = downStreams,
-            .config = {}};
+            .config = {},
+            .nodeKind = std::nullopt,
+            .computeCapacity = std::nullopt,
+            .memoryCapacity = std::nullopt,
+            .energyCoefficient = std::nullopt,
+            .downstreamBandwidth = {}};
     }
 
     CreateSinkStatement bindCreateSinkStatement(AntlrSQLParser::CreateSinkDefinitionContext* sinkDefAST) const

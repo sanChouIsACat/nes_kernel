@@ -16,11 +16,14 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <ostream>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 #include <Identifiers/Identifiers.hpp>
 #include <Identifiers/NESStrongTypeFormat.hpp> ///NOLINT(misc-include-cleaner)
+#include <Util/WorkerResources.hpp>
 #include <fmt/format.h>
 #include <fmt/ranges.h>
 
@@ -49,6 +52,8 @@ class NetworkTopology
     };
 
     std::unordered_map<Node::Id, Node> dag;
+    /// Bandwidth per directed edge. A missing entry means "unknown", and bandwidthOf returns zero.
+    std::map<std::pair<Node::Id, Node::Id>, Bandwidth> edgeBandwidth;
 
 public:
     using NodeId = Node::Id;
@@ -66,7 +71,8 @@ public:
         [[nodiscard]] auto end() const { return path.end(); }
     };
 
-    void addNode(const Node::Id& id, const std::vector<Node::Id>& downstreamNodes);
+    void addNode(
+        const Node::Id& id, const std::vector<Node::Id>& downstreamNodes, const std::map<Node::Id, Bandwidth>& downstreamBandwidth = {});
     void removeNode(const Node::Id& id);
 
     [[nodiscard]] std::vector<NodeId> getUpstreamNodesOf(const NodeId& node) const;
@@ -94,6 +100,9 @@ public:
     [[nodiscard]] auto end() const { return dag.cend(); }
 
     [[nodiscard]] bool contains(const NodeId& id) const { return dag.contains(id); }
+
+    /// Returns the configured bandwidth for the directed edge from -> to, or zero if it is unknown.
+    [[nodiscard]] Bandwidth bandwidthOf(const NodeId& from, const NodeId& to) const;
 };
 
 void renderTopology(const NetworkTopology& graph, std::ostream& os);

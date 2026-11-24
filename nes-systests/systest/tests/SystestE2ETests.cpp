@@ -88,7 +88,12 @@ public:
                 .dataAddress = "localhost:9090",
                 .maxOperators = Capacity{CapacityKind::Limited{DEFAULT_WORKER_CAPACITY}},
                 .downstream = {},
-                .config = {}}},
+                .config = {},
+                .kind = NodeKind::STABLE,
+                .computeCapacity = ComputeCapacity{0},
+                .memoryCapacity = MemoryCapacity{0},
+                .energyCoefficient = Coefficient{0.0},
+                .downstreamBandwidth = {}}},
             .allowSourcePlacement = {Host{"localhost:8080"}},
             .allowSinkPlacement = {Host{"localhost:8080"}}};
         return config;

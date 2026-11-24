@@ -109,9 +109,9 @@ struct SystestBinder::Impl
               copyPtr(workerCatalog),
               modelCatalog}
     {
-        for (const auto& [host, data, maxOperators, downstream, workerConfig] : config.clusterConfig.workers)
+        for (const auto& worker : config.clusterConfig.workers)
         {
-            workerCatalog->addWorker(host, data, maxOperators, downstream, workerConfig);
+            workerCatalog->addWorker(worker);
         }
     }
 

@@ -170,6 +170,36 @@ std::expected<VersionInfo, Exception> GRPCQuerySubmissionBackend::version() cons
     return VersionInfo{response.version()};
 }
 
+std::expected<WorkerConfig, Exception> GRPCQuerySubmissionBackend::config() const
+{
+    grpc::ClientContext context;
+    /// Keep the topology probe short: a worker that is not reachable must not stall CLI startup.
+    context.set_deadline(std::chrono::system_clock::now() + std::chrono::milliseconds(500));
+    const google::protobuf::Empty request;
+    WorkerConfigReply response;
+    const auto responseCode = stub->RequestWorkerConfig(&context, request, &response);
+    if (responseCode.error_code() == grpc::StatusCode::UNIMPLEMENTED)
+    {
+        return std::unexpected(
+            NotImplemented("worker {} does not support the RequestWorkerConfig RPC; it was built before this client", workerConfig.host));
+    }
+    if (!responseCode.ok())
+    {
+        return std::unexpected(UnknownException("GRPC Status: {}", responseCode.error_message()));
+    }
+
+    auto result = workerConfig;
+    if (!response.data_address().empty())
+    {
+        result.dataAddress = response.data_address();
+    }
+    result.kind = response.node_kind() == WORKER_NODE_KIND_TEMPORARY ? NodeKind::TEMPORARY : NodeKind::STABLE;
+    result.computeCapacity = ComputeCapacity{response.compute_capacity()};
+    result.memoryCapacity = MemoryCapacity{response.memory_capacity()};
+    result.energyCoefficient = Coefficient{response.energy_coefficient()};
+    return result;
+}
+
 std::expected<void, Exception> GRPCQuerySubmissionBackend::stop(QueryId queryId)
 {
     grpc::ClientContext context;

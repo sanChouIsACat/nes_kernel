@@ -16,6 +16,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <optional>
 #include <ranges>
 #include <string>
@@ -25,6 +26,7 @@
 #include <Identifiers/Identifiers.hpp>
 #include <Schema/Schema.hpp>
 #include <Schema/SchemaFwd.hpp>
+#include <Util/Logger/Logger.hpp>
 #include <WorkerConfig.hpp>
 
 namespace NES
@@ -32,9 +34,9 @@ namespace NES
 
 WorkerCatalog::WorkerCatalog(const std::vector<WorkerConfig>& workers)
 {
-    for (const auto& [host, data, maxOperators, downstream, config] : workers)
+    for (const auto& worker : workers)
     {
-        this->addWorker(host, data, maxOperators, downstream, config);
+        this->addWorker(worker);
     }
 }
 
@@ -43,22 +45,45 @@ bool WorkerCatalog::addWorker(
     std::string dataAddress,
     Capacity maxOperators,
     const std::vector<Host>& downstream,
-    Schema<LiteralConfigValue, Ordered> config)
+    Schema<LiteralConfigValue, Ordered> config,
+    NodeKind kind,
+    ComputeCapacity computeCapacity,
+    MemoryCapacity memoryCapacity,
+    Coefficient energyCoefficient,
+    const std::map<Host, Bandwidth>& downstreamBandwidth)
 {
-    const bool added = workers
-                           .try_emplace(
-                               host,
-                               WorkerConfig{
-                                   .host = host,
-                                   .dataAddress = std::move(dataAddress),
-                                   .maxOperators = maxOperators,
-                                   .downstream = downstream,
-                                   .config = std::move(config)})
-                           .second;
+    return addWorker(
+        WorkerConfig{
+            .host = host,
+            .dataAddress = std::move(dataAddress),
+            .maxOperators = maxOperators,
+            .downstream = downstream,
+            .config = std::move(config),
+            .kind = kind,
+            .computeCapacity = computeCapacity,
+            .memoryCapacity = memoryCapacity,
+            .energyCoefficient = energyCoefficient,
+            .downstreamBandwidth = downstreamBandwidth});
+}
+
+bool WorkerCatalog::addWorker(const WorkerConfig& config)
+{
+    const bool added = workers.try_emplace(config.host, config).second;
     if (added)
     {
-        topology.addNode(host, downstream);
+        topology.addNode(config.host, config.downstream, config.downstreamBandwidth);
         ++version;
+        NES_DEBUG(
+            "Added worker {} (kind={}, F_n={}, M_n={}, alpha={})",
+            config.host,
+            config.kind == NodeKind::TEMPORARY ? "TEMPORARY" : "STABLE",
+            config.computeCapacity,
+            config.memoryCapacity,
+            config.energyCoefficient.getRawValue());
+        for (const auto& [downstream, bandwidth] : config.downstreamBandwidth)
+        {
+            NES_DEBUG("  edge {} -> {}: bandwidth {}", config.host, downstream, bandwidth);
+        }
     }
     return added;
 }

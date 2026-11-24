@@ -290,14 +290,20 @@ int main(int argc, char** argv)
         const auto grpcBind = singleNodeWorkerConfig.grpcAddressUri;
         const auto grpcAddr = "localhost" + grpcBind.substr(grpcBind.rfind(':'));
         const auto dataAddr = singleNodeWorkerConfig.dataAddress;
+        const auto& embeddedResources = singleNodeWorkerConfig.workerConfiguration;
         const NES::WorkerConfig workerConfig{
             .host = NES::Host(grpcAddr),
             .dataAddress = dataAddr,
             .maxOperators = NES::Capacity(NES::CapacityKind::Unlimited{}),
             .downstream = {},
             .config = {}, /// the CLI worker/optimizer literals reach every embedded worker via the resolver below
+            .kind = embeddedResources.nodeKind,
+            .computeCapacity = NES::ComputeCapacity{embeddedResources.queryEngine.numberOfWorkerThreads},
+            .memoryCapacity = NES::MemoryCapacity{embeddedResources.totalMemoryInBytes},
+            .energyCoefficient = embeddedResources.energyCoefficient,
+            .downstreamBandwidth = {},
         };
-        workerCatalog->addWorker(workerConfig.host, workerConfig.dataAddress, workerConfig.maxOperators, workerConfig.downstream);
+        workerCatalog->addWorker(workerConfig);
         /// Preserve the REPL policy: explicitly supplied run options override worker registration
         /// settings. Systests inject their own resolver with their conflict and precedence policy.
         auto resolveWorkerConfiguration = [workerOptimizerLiterals](const NES::WorkerConfig& worker)

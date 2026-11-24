@@ -451,6 +451,11 @@ void applyExecutionOptions(const ArgumentParser& program, NES::SystestConfigurat
                     .downstream
                     = worker["downstream"].IsDefined() ? worker["downstream"].as<std::vector<NES::Host>>() : std::vector<NES::Host>{},
                     .config = config,
+                    .kind = NES::NodeKind::STABLE,
+                    .computeCapacity = NES::ComputeCapacity{0},
+                    .memoryCapacity = NES::MemoryCapacity{0},
+                    .energyCoefficient = NES::Coefficient{0.0},
+                    .downstreamBandwidth = {},
                 });
         }
         config.clusterConfig = clusterConfig;

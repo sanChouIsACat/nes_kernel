@@ -91,6 +91,35 @@ TEST_F(WorkerCatalogTest, AddWorkerWithLimitedCapacity)
     EXPECT_THAT(std::get<CapacityKind::Limited>(retrieved->maxOperators).value, Eq(100U));
 }
 
+/// AddWorkerWithPlacementResources: the placement fields and per-edge bandwidth survive the catalog and topology
+TEST_F(WorkerCatalogTest, AddWorkerWithPlacementResources)
+{
+    WorkerCatalog catalog;
+    const auto host = Host("worker1:9090");
+    const auto downstream = Host("worker2:9090");
+    const bool added = catalog.addWorker(
+        WorkerConfig{
+            .host = host,
+            .dataAddress = "data1:4321",
+            .maxOperators = CapacityKind::Unlimited{},
+            .downstream = {downstream},
+            .config = {},
+            .kind = NodeKind::TEMPORARY,
+            .computeCapacity = ComputeCapacity{1234},
+            .memoryCapacity = MemoryCapacity{5678},
+            .energyCoefficient = Coefficient{0.25},
+            .downstreamBandwidth = {{downstream, Bandwidth{100}}}});
+    ASSERT_TRUE(added);
+    const auto retrieved = catalog.getWorker(host);
+    ASSERT_TRUE(retrieved.has_value());
+    EXPECT_EQ(retrieved->kind, NodeKind::TEMPORARY);
+    EXPECT_EQ(retrieved->computeCapacity, ComputeCapacity{1234});
+    EXPECT_EQ(retrieved->memoryCapacity, MemoryCapacity{5678});
+    EXPECT_EQ(retrieved->energyCoefficient, Coefficient{0.25});
+    const auto topology = catalog.getTopology();
+    EXPECT_EQ(topology.bandwidthOf(host, downstream), Bandwidth{100});
+}
+
 /// RemoveWorker: removing existing worker returns the WorkerConfig, size() decreases
 TEST_F(WorkerCatalogTest, RemoveWorker)
 {

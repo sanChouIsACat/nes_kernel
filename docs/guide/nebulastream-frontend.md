@@ -405,6 +405,18 @@ workers:
     max_operators: 10000
 ```
 
+Workers also accept the placement fields used by the placement mechanism:
+
+- `node_kind`: `STABLE` (default) or `TEMPORARY`. Temporary workers are the ones the placement mechanism can claim.
+- The node's compute and memory capacity (`F_n` / `M_n`) are the worker's existing
+  `worker.query_engine.number_of_worker_threads` / `worker.total_memory_in_bytes`.
+- `energy_coefficient`: `alpha`, the per-unit cost of a temporary worker.
+- `downstream`: either a list of host strings or a list of `{host, bandwidth}` objects. `bandwidth` is `B(n, n')`
+  for that directed edge.
+
+`nes-cli` pulls these values from the running worker when it loads the topology (`RequestWorkerConfig`). If the worker
+is unreachable or was built before this RPC, the YAML values are used.
+
 **Example: Multiple Queries in Single Topology**
 
 ```yaml

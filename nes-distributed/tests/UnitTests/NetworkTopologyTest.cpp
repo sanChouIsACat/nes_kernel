@@ -171,6 +171,19 @@ TEST_F(NetworkTopologyTest, CycleDetectionIndirectCycle)
     EXPECT_THAT(topology, SizeIs(2));
 }
 
+TEST_F(NetworkTopologyTest, EdgeBandwidthIsStoredAndRemovedWithNode)
+{
+    const auto upstream = Host("upstream");
+    const auto downstream = Host("downstream");
+    auto topology = NetworkTopology{};
+    topology.addNode(downstream, {});
+    topology.addNode(upstream, {downstream}, {{downstream, Bandwidth{100}}});
+    EXPECT_EQ(topology.bandwidthOf(upstream, downstream), Bandwidth{100});
+    EXPECT_EQ(topology.bandwidthOf(downstream, upstream), Bandwidth{0});
+    topology.removeNode(downstream);
+    EXPECT_EQ(topology.bandwidthOf(upstream, downstream), Bandwidth{0});
+}
+
 TEST_F(NetworkTopologyTest, NoCycleDag)
 {
     auto topology = NetworkTopology{};

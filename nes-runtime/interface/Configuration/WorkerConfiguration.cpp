@@ -125,6 +125,36 @@ const ConfigField<DumpMode::Options> DUMP_COMPILATION_RESULT{
     "NONE"};
 
 const ConfigField<bool> DUMP_GRAPH{Identifier::parse("dump_graph"), "If to dump graph of the compilation results", false};
+
+const ConfigField<NodeKind> NODE_KIND{
+    Identifier::parse("node_kind"),
+    "Worker kind for the placement mechanism: STABLE or TEMPORARY.",
+    [](const ConfigLiteral& literal)
+    {
+        return tryGetOr<std::string>(literal, expectedType<std::string>())
+            .and_then(
+                [](const std::string& value) -> std::expected<NodeKind, Exception>
+                {
+                    if (const auto parsed = EnumWrapper{value}.asEnum<NodeKind>())
+                    {
+                        return *parsed;
+                    }
+                    return std::unexpected{InvalidConfigParameter("Invalid node kind, must be STABLE or TEMPORARY: {}", value)};
+                });
+    },
+    NodeKind::STABLE,
+    "STABLE"};
+
+const ConfigField<Coefficient> ENERGY_COEFFICIENT{
+    Identifier::parse("energy_coefficient"),
+    "Per-unit energy/cost coefficient alpha of a TEMPORARY worker.",
+    [](const ConfigLiteral& literal)
+    {
+        return tryGetDoubleOrInt(literal, expectedType<double>())
+            .and_then([](double value) -> std::expected<Coefficient, Exception> { return Coefficient{value}; });
+    },
+    Coefficient{0.0},
+    "0"};
 /// NOLINTEND(bugprone-throwing-static-initialization)
 
 }
@@ -141,7 +171,9 @@ Schema<QualifiedErasedConfigField, Ordered> WorkerConfiguration::getConfigSchema
         BUFFER_ALIGNMENT_IN_BYTES,
         DEFAULT_MAX_INFLIGHT_BUFFERS,
         DUMP_COMPILATION_RESULT,
-        DUMP_GRAPH);
+        DUMP_GRAPH,
+        NODE_KIND,
+        ENERGY_COEFFICIENT);
 }
 
 WorkerConfiguration WorkerConfiguration::fromConfig(const InstantiatedConfig& config)
@@ -155,6 +187,8 @@ WorkerConfiguration WorkerConfiguration::fromConfig(const InstantiatedConfig& co
         config.get(BUFFER_ALIGNMENT_IN_BYTES),
         config.get(DEFAULT_MAX_INFLIGHT_BUFFERS),
         config.get(DUMP_COMPILATION_RESULT),
-        config.get(DUMP_GRAPH)};
+        config.get(DUMP_GRAPH),
+        config.get(NODE_KIND),
+        config.get(ENERGY_COEFFICIENT)};
 }
 }

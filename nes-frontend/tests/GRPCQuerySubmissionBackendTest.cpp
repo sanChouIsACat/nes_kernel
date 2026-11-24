@@ -36,11 +36,35 @@ class OldWorkerService final : public WorkerRPCService::Service
 {
 };
 
+/// A worker that answers the placement-config RPC.
+class ConfiguredWorkerService final : public WorkerRPCService::Service
+{
+public:
+    grpc::Status RequestWorkerConfig(grpc::ServerContext*, const google::protobuf::Empty*, WorkerConfigReply* response) override
+    {
+        response->set_data_address("data:9090");
+        response->set_node_kind(WORKER_NODE_KIND_TEMPORARY);
+        response->set_compute_capacity(1234);
+        response->set_memory_capacity(5678);
+        response->set_energy_coefficient(0.25);
+        return grpc::Status::OK;
+    }
+};
+
 /// Only `host` matters here; everything else stays default so the ctor's isExplicitlySet() warning stays quiet.
 GRPCQuerySubmissionBackend backendFor(const std::string& host)
 {
-    return GRPCQuerySubmissionBackend{
-        WorkerConfig{.host = Host{host}, .dataAddress = {}, .maxOperators = {}, .downstream = {}, .config = {}}};
+    return GRPCQuerySubmissionBackend{WorkerConfig{
+        .host = Host{host},
+        .dataAddress = {},
+        .maxOperators = {},
+        .downstream = {},
+        .config = {},
+        .kind = NodeKind::STABLE,
+        .computeCapacity = ComputeCapacity{0},
+        .memoryCapacity = MemoryCapacity{0},
+        .energyCoefficient = Coefficient{0.0},
+        .downstreamBandwidth = {}}};
 }
 }
 
@@ -49,6 +73,48 @@ class GRPCQuerySubmissionBackendTest : public Testing::BaseUnitTest
 public:
     static void SetUpTestSuite() { Logger::setupLogging("GRPCQuerySubmissionBackend.log", LogLevel::LOG_DEBUG); }
 };
+
+TEST_F(GRPCQuerySubmissionBackendTest, WorkerConfigIsPulled)
+{
+    ConfiguredWorkerService service;
+    int port = 0;
+    grpc::ServerBuilder builder;
+    builder.AddListeningPort("127.0.0.1:0", grpc::InsecureServerCredentials(), &port);
+    builder.RegisterService(&service);
+    const auto server = builder.BuildAndStart();
+    ASSERT_NE(server, nullptr);
+
+    const auto backend = backendFor(fmt::format("127.0.0.1:{}", port));
+    const auto result = backend.config();
+    ASSERT_TRUE(result.has_value()) << result.error().what();
+    EXPECT_EQ(result->dataAddress, "data:9090");
+    EXPECT_EQ(result->kind, NodeKind::TEMPORARY);
+    EXPECT_EQ(result->computeCapacity, ComputeCapacity{1234});
+    EXPECT_EQ(result->memoryCapacity, MemoryCapacity{5678});
+    EXPECT_EQ(result->energyCoefficient, Coefficient{0.25});
+
+    server->Shutdown();
+    server->Wait();
+}
+
+TEST_F(GRPCQuerySubmissionBackendTest, ConfigOnOldWorkerReportsNotImplemented)
+{
+    OldWorkerService service;
+    int port = 0;
+    grpc::ServerBuilder builder;
+    builder.AddListeningPort("127.0.0.1:0", grpc::InsecureServerCredentials(), &port);
+    builder.RegisterService(&service);
+    const auto server = builder.BuildAndStart();
+    ASSERT_NE(server, nullptr);
+
+    const auto backend = backendFor(fmt::format("127.0.0.1:{}", port));
+    const auto result = backend.config();
+    ASSERT_FALSE(result.has_value());
+    EXPECT_EQ(result.error().code(), ErrorCode::NotImplemented);
+
+    server->Shutdown();
+    server->Wait();
+}
 
 TEST_F(GRPCQuerySubmissionBackendTest, VersionOnOldWorkerReportsNotImplemented)
 {

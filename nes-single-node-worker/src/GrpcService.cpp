@@ -225,4 +225,22 @@ grpc::Status GRPCServer::RequestVersion(grpc::ServerContext* context, const goog
         context);
 }
 
+grpc::Status GRPCServer::RequestWorkerConfig(grpc::ServerContext* context, const google::protobuf::Empty*, WorkerConfigReply* response)
+{
+    return tryWithDefaultHandling(
+        [&]
+        {
+            const auto& worker = delegate.getConfiguration();
+            const auto& resources = worker.workerConfiguration;
+            response->set_host(worker.grpcAddressUri);
+            response->set_data_address(worker.dataAddress);
+            response->set_node_kind(resources.nodeKind == NodeKind::TEMPORARY ? WORKER_NODE_KIND_TEMPORARY : WORKER_NODE_KIND_STABLE);
+            response->set_compute_capacity(resources.queryEngine.numberOfWorkerThreads);
+            response->set_memory_capacity(resources.totalMemoryInBytes);
+            response->set_energy_coefficient(resources.energyCoefficient.getRawValue());
+            return grpc::Status::OK;
+        },
+        context);
+}
+
 }

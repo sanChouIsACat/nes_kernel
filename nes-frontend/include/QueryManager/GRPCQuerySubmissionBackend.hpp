@@ -42,6 +42,10 @@ public:
     [[nodiscard]] std::expected<LocalQueryStatusSnapshot, Exception> status(QueryId) const override;
     [[nodiscard]] std::expected<WorkerStatus, Exception> workerStatus(std::chrono::system_clock::time_point after) const override;
     [[nodiscard]] std::expected<VersionInfo, Exception> version() const override;
+
+    /// Pulls the worker's declared placement resources. Not part of QuerySubmissionBackend because only the topology
+    /// registration needs it.
+    [[nodiscard]] std::expected<WorkerConfig, Exception> config() const;
 };
 
 BackendProvider createGRPCBackend();

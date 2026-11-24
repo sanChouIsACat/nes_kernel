@@ -26,6 +26,7 @@
 #include <Util/Variant.hpp>
 #include <ErrorHandling.hpp>
 #include <QueryOptimizerNetworkConfiguration.hpp>
+#include <Util/WorkerResources.hpp>
 
 namespace NES
 {
@@ -54,18 +55,51 @@ const ConfigField<StreamJoinStrategy> JOIN_STRATEGY{
     },
     StreamJoinStrategy::OPTIMIZER_CHOOSES,
     "OPTIMIZER_CHOOSES"};
+
+const ConfigField<ComputeCapacity> OPERATOR_COMPUTE_DEMAND{
+    Identifier::parse("operator_compute_demand"),
+    "Uniform compute demand F_o of every operator.",
+    [](const ConfigLiteral& literal)
+    {
+        return tryGetOr<int64_t>(literal, expectedType<uint64_t>())
+            .and_then(narrowConfigValue<int64_t, uint64_t>)
+            .and_then([](uint64_t value) -> std::expected<ComputeCapacity, Exception> { return ComputeCapacity{value}; });
+    },
+    ComputeCapacity{1},
+    "1"};
+
+const ConfigField<MemoryCapacity> OPERATOR_MEMORY_DEMAND{
+    Identifier::parse("operator_memory_demand"),
+    "Uniform memory demand M_o of every operator in bytes. Zero means no memory demand.",
+    [](const ConfigLiteral& literal)
+    {
+        return tryGetOr<int64_t>(literal, expectedType<uint64_t>())
+            .and_then(narrowConfigValue<int64_t, uint64_t>)
+            .and_then([](uint64_t value) -> std::expected<MemoryCapacity, Exception> { return MemoryCapacity{value}; });
+    },
+    MemoryCapacity{0},
+    "0"};
 /// NOLINTEND(bugprone-throwing-static-initialization)
 
 }
 
 Schema<QualifiedErasedConfigField, Ordered> QueryOptimizerConfiguration::getConfigSchema()
 {
-    return createConfigSchema(Identifier::parse("optimizer"), JOIN_STRATEGY, QueryOptimizerNetworkConfiguration::getConfigSchema());
+    return createConfigSchema(
+        Identifier::parse("optimizer"),
+        JOIN_STRATEGY,
+        OPERATOR_COMPUTE_DEMAND,
+        OPERATOR_MEMORY_DEMAND,
+        QueryOptimizerNetworkConfiguration::getConfigSchema());
 }
 
 QueryOptimizerConfiguration QueryOptimizerConfiguration::fromConfig(const InstantiatedConfig& config)
 {
-    return {config.get(JOIN_STRATEGY), QueryOptimizerNetworkConfiguration::fromConfig(config)};
+    return {
+        config.get(JOIN_STRATEGY),
+        QueryOptimizerNetworkConfiguration::fromConfig(config),
+        config.get(OPERATOR_COMPUTE_DEMAND),
+        config.get(OPERATOR_MEMORY_DEMAND)};
 }
 
 }

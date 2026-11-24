@@ -75,5 +75,9 @@ public:
     /// Summary structure for query.
     [[nodiscard]] std::expected<LocalQueryStatusSnapshot, Exception> getQueryStatus(QueryId queryId) const noexcept;
     [[nodiscard]] WorkerStatus getWorkerStatus(std::chrono::system_clock::time_point after) const;
+
+    /// The configuration this worker was started with. Used by the RequestWorkerConfig RPC so that the coordinator
+    /// can learn the worker's declared resources (F_n, M_n, node kind, alpha) without a second config source.
+    [[nodiscard]] const SingleNodeWorkerConfiguration& getConfiguration() const { return configuration; }
 };
 }

@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstddef>
+#include <cstdint>
 #include <cstdlib>
 #include <exception>
 #include <filesystem>
@@ -22,6 +23,7 @@
 #include <initializer_list>
 #include <iostream>
 #include <iterator>
+#include <map>
 #include <memory>
 #include <optional>
 #include <ranges>
@@ -41,6 +43,7 @@
 #include <DataTypes/UnboundField.hpp>
 #include <Identifiers/Identifier.hpp>
 #include <Identifiers/Identifiers.hpp>
+#include <Identifiers/NESStrongTypeYaml.hpp>
 #include <Identifiers/QualifiedIdentifier.hpp>
 #include <Plugins/BuiltinPlugins.hpp>
 #include <QueryManager/GRPCQuerySubmissionBackend.hpp>
@@ -54,6 +57,7 @@
 #include <Statements/StatementHandler.hpp>
 #include <Statements/StatementJsonSerializers.hpp> ///NOLINT(misc-include-cleaner)
 #include <Statements/StatementOutputAssembler.hpp>
+#include <Util/CoefficientYaml.hpp>
 #include <Util/Logger/LogLevel.hpp>
 #include <Util/Logger/Logger.hpp>
 #include <Util/Logger/impl/NesLogger.hpp>
@@ -148,6 +152,12 @@ struct WorkerConfig
     std::optional<size_t> maxOperators;
     std::vector<std::string> downstream;
     std::unordered_map<std::string, std::string> config; /// Flattened dot-separated config (e.g., "worker.receiver_queue_size" -> "2")
+
+    std::optional<std::string> nodeKind;
+    std::optional<ComputeCapacity> computeCapacity;
+    std::optional<MemoryCapacity> memoryCapacity;
+    std::optional<Coefficient> energyCoefficient;
+    std::unordered_map<std::string, Bandwidth> downstreamBandwidth;
 };
 
 struct Model
@@ -390,11 +400,39 @@ struct convert<NES::CLI::WorkerConfig>
 {
     static bool decode(const Node& node, NES::CLI::WorkerConfig& rhs)
     {
-        acceptKeys({"host", "data_address", "max_operators", "downstream", "config"}, node);
-        rhs.maxOperators = getOptional<size_t>(node, "max_operators");
-        rhs.downstream = getOrDefault<std::vector<std::string>>(node, "downstream");
+        acceptKeys(
+            {"host",
+             "data_address",
+             "max_operators",
+             "downstream",
+             "config",
+             "node_kind",
+             "energy_coefficient"},
+            node);
         rhs.host = getValue<std::string>(node, "host");
         rhs.dataAddress = getOrDefault<std::string>(node, "data_address");
+        rhs.maxOperators = getOptional<size_t>(node, "max_operators");
+        rhs.nodeKind = getOptional<std::string>(node, "node_kind");
+        rhs.energyCoefficient = getOptional<NES::Coefficient>(node, "energy_coefficient");
+
+        const auto downstreamNode = node["downstream"];
+        if (downstreamNode && downstreamNode.IsSequence())
+        {
+            for (const auto& entry : downstreamNode)
+            {
+                if (entry.IsScalar())
+                {
+                    rhs.downstream.push_back(entry.as<std::string>());
+                    continue;
+                }
+                const auto downstreamHost = getValue<std::string>(entry, "host");
+                rhs.downstream.push_back(downstreamHost);
+                if (entry["bandwidth"])
+                {
+                    rhs.downstreamBandwidth.emplace(downstreamHost, getValue<NES::Bandwidth>(entry, "bandwidth"));
+                }
+            }
+        }
         return true;
     }
 };
@@ -585,11 +623,80 @@ std::vector<NES::Statement> loadStatements(const NES::CLI::QueryConfig& topology
     const auto& [query, sinks, logical, physical, optimizer, workers, models] = topologyConfig;
     std::vector<NES::Statement> statements;
     statements.reserve(workers.size());
-    for (const auto& [host, dataAddress, maxOperators, downstream, config] : workers)
+    const auto toWorkerConfig = [](const NES::CLI::WorkerConfig& worker)
     {
+        std::vector<NES::Host> downstream;
+        downstream.reserve(worker.downstream.size());
+        for (const auto& host : worker.downstream)
+        {
+            downstream.emplace_back(host);
+        }
+        std::map<NES::Host, NES::Bandwidth> downstreamBandwidth;
+        for (const auto& [host, bandwidth] : worker.downstreamBandwidth)
+        {
+            downstreamBandwidth.emplace(NES::Host(host), bandwidth);
+        }
+        return NES::WorkerConfig{
+            .host = NES::Host(worker.host),
+            .dataAddress = worker.dataAddress,
+            .maxOperators = worker.maxOperators.has_value() ? NES::Capacity(NES::CapacityKind::Limited{*worker.maxOperators})
+                                                            : NES::Capacity(NES::CapacityKind::Unlimited{}),
+            .downstream = std::move(downstream),
+            .config = {},
+            .kind = (worker.nodeKind.has_value() && *worker.nodeKind == "TEMPORARY") ? NES::NodeKind::TEMPORARY : NES::NodeKind::STABLE,
+            .computeCapacity = worker.computeCapacity.value_or(NES::ComputeCapacity{0}),
+            .memoryCapacity = worker.memoryCapacity.value_or(NES::MemoryCapacity{0}),
+            .energyCoefficient = worker.energyCoefficient.value_or(NES::Coefficient{0.0}),
+            .downstreamBandwidth = std::move(downstreamBandwidth)};
+    };
+    for (const auto& worker : workers)
+    {
+        auto effective = worker;
+        /// Pull the worker's declared placement resources. The probe has a short deadline, so offline topology parsing
+        /// and workers built before this RPC fall back to the YAML values instead of failing.
+        try
+        {
+            NES::GRPCQuerySubmissionBackend backend(toWorkerConfig(worker));
+            if (auto pulled = backend.config(); pulled.has_value())
+            {
+                NES_DEBUG(
+                    "Pulled worker config for {}: kind={}, F_n={}, M_n={}, alpha={}",
+                    worker.host,
+                    pulled->kind == NES::NodeKind::TEMPORARY ? "TEMPORARY" : "STABLE",
+                    pulled->computeCapacity.getRawValue(),
+                    pulled->memoryCapacity.getRawValue(),
+                    pulled->energyCoefficient.getRawValue());
+                effective.nodeKind = pulled->kind == NES::NodeKind::TEMPORARY ? "TEMPORARY" : "STABLE";
+                effective.computeCapacity = pulled->computeCapacity;
+                effective.memoryCapacity = pulled->memoryCapacity;
+                effective.energyCoefficient = pulled->energyCoefficient;
+                if (!pulled->dataAddress.empty())
+                {
+                    effective.dataAddress = pulled->dataAddress;
+                }
+            }
+            else
+            {
+                NES_DEBUG("Using declared worker config for {}: {}", worker.host, pulled.error().what());
+            }
+        }
+        catch (const std::exception& exception)
+        {
+            NES_DEBUG("Worker config probe for {} failed: {}", worker.host, exception.what());
+        }
+
         statements.emplace_back(
             NES::CreateWorkerStatement{
-                .host = host, .dataAddress = dataAddress, .maxOperators = maxOperators, .downstream = downstream, .config = config});
+                .host = effective.host,
+                .dataAddress = effective.dataAddress,
+                .maxOperators = effective.maxOperators,
+                .downstream = effective.downstream,
+                .config = effective.config,
+                .nodeKind = effective.nodeKind,
+                .computeCapacity = effective.computeCapacity,
+                .memoryCapacity = effective.memoryCapacity,
+                .energyCoefficient = effective.energyCoefficient,
+                .downstreamBandwidth = effective.downstreamBandwidth});
     }
     for (const auto& [name, schemaFields] : logical)
     {

@@ -20,6 +20,7 @@
 #include <Schema/Schema.hpp>
 #include <Schema/SchemaFwd.hpp>
 #include <QueryOptimizerNetworkConfiguration.hpp>
+#include <Util/WorkerResources.hpp>
 
 namespace NES
 {
@@ -37,13 +38,24 @@ struct QueryOptimizerConfiguration
 
     QueryOptimizerConfiguration() = delete;
 
-    QueryOptimizerConfiguration(StreamJoinStrategy joinStrategy, QueryOptimizerNetworkConfiguration network)
-        : joinStrategy(joinStrategy), network(network)
+    QueryOptimizerConfiguration(
+        StreamJoinStrategy joinStrategy,
+        QueryOptimizerNetworkConfiguration network,
+        ComputeCapacity operatorComputeDemand,
+        MemoryCapacity operatorMemoryDemand)
+        : joinStrategy(joinStrategy)
+        , network(network)
+        , operatorComputeDemand(operatorComputeDemand)
+        , operatorMemoryDemand(operatorMemoryDemand)
     {
     }
 
     StreamJoinStrategy joinStrategy;
     QueryOptimizerNetworkConfiguration network;
+
+    /// Uniform compute demand F_o and memory demand M_o of every operator placed by the optimizer.
+    ComputeCapacity operatorComputeDemand;
+    MemoryCapacity operatorMemoryDemand;
 
     static QueryOptimizerConfiguration fromConfig(const InstantiatedConfig& config);
 };

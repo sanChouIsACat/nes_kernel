@@ -40,6 +40,7 @@
 #include <Sources/SourceCatalog.hpp>
 #include <Sources/SourceDescriptor.hpp>
 #include <Util/Logger/Formatter.hpp>
+#include <Util/WorkerResources.hpp>
 #include <fmt/base.h>
 #include <ErrorHandling.hpp>
 
@@ -194,6 +195,14 @@ struct CreateWorkerStatement
     std::optional<size_t> maxOperators;
     std::vector<std::string> downstream;
     std::unordered_map<std::string, std::string> config; /// Flat dot-separated config map (e.g., "worker.receiver_queue_size" -> "2")
+
+    /// Placement fields. The CLI/YAML topology path fills these; the SQL binder leaves them empty, so the SQL grammar
+    /// and parser stay unchanged.
+    std::optional<std::string> nodeKind;
+    std::optional<ComputeCapacity> computeCapacity;
+    std::optional<MemoryCapacity> memoryCapacity;
+    std::optional<Coefficient> energyCoefficient;
+    std::unordered_map<std::string, Bandwidth> downstreamBandwidth;
 };
 
 struct DropWorkerStatement
