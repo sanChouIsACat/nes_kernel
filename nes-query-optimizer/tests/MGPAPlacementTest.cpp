@@ -329,6 +329,101 @@ TEST_F(MGPAPlacementTest, MGPA_RespectsMemoryCapacity)
     EXPECT_EQ(operatorsOn(placement, temporaryB), 1U);
 }
 
+/// Memory is a real dimension of the baseline: with room for one operator per stable node, the two projections must
+/// split across the two nodes instead of both going to the better-scoring one.
+TEST_F(MGPAPlacementTest, BaselineRespectsMemoryCapacity)
+{
+    OperatorGraph graph;
+    graph.addOperator(sourceId);
+    graph.addOperator(projectionId);
+    graph.addOperator(secondProjectionId);
+    graph.addOperator(sinkId);
+    graph.addEdge(PlacementEdge{.producer = sourceId, .consumer = projectionId});
+    graph.addEdge(PlacementEdge{.producer = projectionId, .consumer = sinkId});
+    graph.addEdge(PlacementEdge{.producer = sourceId, .consumer = secondProjectionId});
+    graph.addEdge(PlacementEdge{.producer = secondProjectionId, .consumer = sinkId});
+    graph.pin(sourceId, stableA);
+    graph.pin(sinkId, stableC);
+
+    NodeTopology topology;
+    topology.addNode(stableNode(stableA, Coefficient{1.0}, ComputeCapacity{10}, MemoryCapacity{1}));
+    topology.addNode(stableNode(stableC, Coefficient{1.0}, ComputeCapacity{10}, MemoryCapacity{1}));
+    link(topology, stableA, stableC, Bandwidth{100});
+
+    const auto placement
+        = placeOnly(makeInput(std::move(graph), std::move(topology), ComputeCapacity{1}, MemoryCapacity{1}));
+
+    ASSERT_TRUE(placement.nodeOf(projectionId).has_value());
+    ASSERT_TRUE(placement.nodeOf(secondProjectionId).has_value());
+    /// Each stable node can hold one projection, so the two projections must end up on different nodes.
+    EXPECT_NE(*placement.nodeOf(projectionId), *placement.nodeOf(secondProjectionId));
+    EXPECT_EQ(operatorsOn(placement, stableA), 2U);  /// source + one projection
+    EXPECT_EQ(operatorsOn(placement, stableC), 2U);  /// sink + one projection
+}
+
+/// Baseline fails when memory is the binding constraint: compute and operator count would allow both projections on
+/// one node, memory only allows one.
+TEST_F(MGPAPlacementTest, BaselineFailsWhenMemoryCannotHoldAllOperators)
+{
+    OperatorGraph graph;
+    graph.addOperator(sourceId);
+    graph.addOperator(projectionId);
+    graph.addOperator(secondProjectionId);
+    graph.addOperator(sinkId);
+    graph.addEdge(PlacementEdge{.producer = sourceId, .consumer = projectionId});
+    graph.addEdge(PlacementEdge{.producer = projectionId, .consumer = sinkId});
+    graph.addEdge(PlacementEdge{.producer = sourceId, .consumer = secondProjectionId});
+    graph.addEdge(PlacementEdge{.producer = secondProjectionId, .consumer = sinkId});
+    graph.pin(sourceId, stableA);
+    graph.pin(sinkId, stableA);
+
+    NodeTopology topology;
+    topology.addNode(stableNode(stableA, Coefficient{1.0}, ComputeCapacity{10}, MemoryCapacity{1}));
+
+    try
+    {
+        static_cast<void>(placeOnly(makeInput(std::move(graph), std::move(topology), ComputeCapacity{1}, MemoryCapacity{1})));
+        FAIL() << "expected a placement failure";
+    }
+    catch (const Exception& exception)
+    {
+        EXPECT_EQ(exception.code(), ErrorCode::PlacementFailure);
+    }
+}
+
+/// Compute alone would let the temporary worker claim both projections; its memory only holds one. The claim and the
+/// critical-value payment must both use X(alphaHat) = 1.
+TEST_F(MGPAPlacementTest, MGPA_MemoryCapacityLimitsClaimAndPayment)
+{
+    OperatorGraph graph;
+    graph.addOperator(sourceId);
+    graph.addOperator(projectionId);
+    graph.addOperator(secondProjectionId);
+    graph.addOperator(sinkId);
+    graph.addEdge(PlacementEdge{.producer = sourceId, .consumer = projectionId});
+    graph.addEdge(PlacementEdge{.producer = projectionId, .consumer = sinkId});
+    graph.addEdge(PlacementEdge{.producer = sourceId, .consumer = secondProjectionId});
+    graph.addEdge(PlacementEdge{.producer = secondProjectionId, .consumer = sinkId});
+    graph.pin(sourceId, stableA);
+    graph.pin(sinkId, stableC);
+
+    NodeTopology topology;
+    topology.addNode(stableNode(stableA, Coefficient{1.0}));
+    topology.addNode(temporaryNode(temporaryB, Coefficient{0.1}, ComputeCapacity{10}, MemoryCapacity{1}));
+    topology.addNode(stableNode(stableC, Coefficient{1.0}));
+    link(topology, stableA, temporaryB, Bandwidth{100});
+    link(topology, temporaryB, stableC, Bandwidth{100});
+    link(topology, stableA, stableC, Bandwidth{100});
+
+    const auto result = placeMGPA(makeInput(std::move(graph), std::move(topology), ComputeCapacity{1}, MemoryCapacity{1}));
+
+    EXPECT_EQ(operatorsOn(result.placement, temporaryB), 1U);
+    ASSERT_EQ(result.payments.size(), 1U);
+    const auto& payment = result.payments.payments().front();
+    EXPECT_EQ(payment.allocatedCompute, ComputeCapacity{1});
+    EXPECT_NEAR(payment.total.getRawValue(), 0.9, 1e-9);
+}
+
 /// The temporary worker is more expensive, so the negative delta keeps the projection on a stable worker.
 TEST_F(MGPAPlacementTest, MGPA_DoesNotMoveToMoreExpensiveTemporaryNode)
 {
