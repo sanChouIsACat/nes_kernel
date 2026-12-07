@@ -164,8 +164,9 @@ LogicalOperator createNetworkChannel(
     {
         throw PlacementFailure("No path from {} to {} found", startNode, endNode);
     }
-    /// Prefer a direct link: the placement models do not forward through intermediate workers. Falling back to the
-    /// first path keeps the distance-based ILP, which only requires reachability, working.
+    /// Prefer a direct link. Multi-hop placement (MGPA) guarantees that a path exists, so fall back to the first one.
+    /// The first path is not necessarily the shortest; the hop-based placement evaluation already used the shortest
+    /// distance, and any path keeps the data-flow edge connected.
     const auto downstream = topology.getDownstreamNodesOf(startNode);
     const auto path
         = std::ranges::contains(downstream, endNode) ? std::vector<NetworkTopology::NodeId>{startNode, endNode} : paths.front().path;

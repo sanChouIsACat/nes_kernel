@@ -24,4 +24,8 @@ add_nes_optimizer_test(PlanRewriteUtilsTest PlanRewriteUtilsTest.cpp)
 
 add_nes_optimizer_test(MGPAPlacementTest MGPAPlacementTest.cpp)
 
+add_nes_optimizer_test(PlacementInputTest PlacementInputTest.cpp)
+
+add_nes_optimizer_test(QueryOptimizerConfigurationTest QueryOptimizerConfigurationTest.cpp)
+
 add_nes_optimizer_test(PlacementMetricsTest PlacementMetricsTest.cpp)

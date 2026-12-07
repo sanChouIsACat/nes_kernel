@@ -16,6 +16,7 @@
 
 #include <compare>
 #include <cstddef>
+#include <cstdint>
 #include <map>
 #include <optional>
 #include <span>
@@ -157,8 +158,10 @@ private:
 
 /// The physical topology the algorithm places onto. Nodes and links are exposed through views.
 ///
-/// The algorithm treats links as direct and does not forward through intermediate workers: a cross-worker edge is
-/// only feasible when hasDirectLink() is true. A missing link has bandwidth zero.
+/// `linkList` stores the direct links L. The paper2 reachability is the transitive closure L+, which hasPath() and
+/// hopDistance() derive on demand. Multi-hop forwarding itself is a decomposition concern (QueryDecomposer inserts the
+/// intermediate network operators), so the placement algorithm only needs reachability and the shortest hop count.
+/// A missing direct link has bandwidth zero.
 class NodeTopology
 {
 public:
@@ -174,6 +177,19 @@ public:
     /// Returns Bandwidth{0} when the direct link is unknown or absent.
     [[nodiscard]] Bandwidth bandwidthOf(Host from, Host to) const;
 
+    /// The direct downstream and upstream neighbours, sorted and duplicate-free.
+    [[nodiscard]] std::vector<Host> downstreamOf(const Host& host) const;
+    [[nodiscard]] std::vector<Host> upstreamOf(const Host& host) const;
+
+    /// True iff `target` is reachable from `from` in L+ (the transitive closure). A node reaches itself in zero hops.
+    [[nodiscard]] bool hasPath(const Host& from, const Host& target) const;
+    /// The paper's d(n, n'): the number of edges on a shortest directed path, zero for the same node. Empty when
+    /// `target` is unreachable from `from` or when either node is not part of the topology.
+    [[nodiscard]] std::optional<uint32_t> hopDistance(const Host& from, const Host& target) const;
+    /// The paper's "topologically equivalent" relation: both nodes have exactly the same incoming and outgoing direct
+    /// neighbour sets. Such a node can take over the other node's whole operator set without changing any edge.
+    [[nodiscard]] bool topologicallyEquivalent(const Host& lhs, const Host& rhs) const;
+
 private:
     struct LinkKey
     {
@@ -186,6 +202,9 @@ private:
     std::vector<PlacementLink> linkList;
     std::unordered_map<Host, size_t> index;
     std::map<LinkKey, Bandwidth> bandwidth;
+    /// Adjacency of the direct links L, maintained by addLink() so reachability does not have to rescan linkList.
+    std::unordered_map<Host, std::vector<Host>> downstreamNeighbours;
+    std::unordered_map<Host, std::vector<Host>> upstreamNeighbours;
 };
 
 /// The paper's P: O -> N mapping. Hides the underlying map behind nodeOf/at/assign.
@@ -215,14 +234,15 @@ private:
 /// The complete, NES-independent input of the placement algorithm.
 ///
 /// `operators` is the logical DAG (O, E), `nodes` is the physical topology (N, L, B), `demand` is the uniform
-/// (F_o, M_o) of every operator, `beta` is the locality/cost tradeoff, and `payment` configures the critical-value
-/// bid grid. The structure contains everything the algorithm reads; it has no back-reference to NES plans, catalogs
-/// or configuration objects.
+/// (F_o, M_o) of every operator, `beta` is the locality/cost tradeoff, `hopDecay` is the paper2 gamma in
+/// gamma^d(n,n'), and `payment` configures the critical-value bid grid. The structure contains everything the
+/// algorithm reads; it has no back-reference to NES plans, catalogs or configuration objects.
 class PlacementInput
 {
 public:
-    PlacementInput(OperatorGraph operators, NodeTopology nodes, OperatorDemand demand, Weight beta, PaymentConfig payment = {})
-        : operators(std::move(operators)), nodes(std::move(nodes)), demand(demand), beta(beta), payment(payment)
+    PlacementInput(
+        OperatorGraph operators, NodeTopology nodes, OperatorDemand demand, Weight beta, Weight hopDecay, PaymentConfig payment = {})
+        : operators(std::move(operators)), nodes(std::move(nodes)), demand(demand), beta(beta), hopDecay(hopDecay), payment(payment)
     {
     }
 
@@ -230,6 +250,8 @@ public:
     NodeTopology nodes;
     OperatorDemand demand;
     Weight beta;
+    /// gamma in the paper2 locality weight gamma^d(n,n'); 1 means no decay, values below 1 prefer fewer hops.
+    Weight hopDecay;
     PaymentConfig payment;
 };
 

@@ -52,6 +52,7 @@ struct QueryOptimizerConfiguration
         StreamJoinStrategy joinStrategy,
         OperatorPlacementStrategy placementStrategy,
         Weight beta,
+        Weight hopDecay,
         ComputeCapacity operatorComputeDemand,
         MemoryCapacity operatorMemoryDemand,
         Coefficient alphaBar,
@@ -62,6 +63,7 @@ struct QueryOptimizerConfiguration
         : joinStrategy(joinStrategy)
         , placementStrategy(placementStrategy)
         , beta(beta)
+        , hopDecay(hopDecay)
         , operatorComputeDemand(operatorComputeDemand)
         , operatorMemoryDemand(operatorMemoryDemand)
         , alphaBar(alphaBar)
@@ -76,6 +78,9 @@ struct QueryOptimizerConfiguration
 
     /// Weight between locality (beta) and compute cost (1 - beta) in the placement evaluation.
     Weight beta;
+
+    /// Decay factor gamma in the hop-based locality weight gamma^d(n,n'). Must be in (0, 1].
+    Weight hopDecay;
 
     /// Uniform compute demand F_o and memory demand M_o of every operator placed by the optimizer.
     ComputeCapacity operatorComputeDemand;

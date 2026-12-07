@@ -84,6 +84,7 @@ PlacementInput smallInput()
         std::move(topology),
         OperatorDemand{.compute = ComputeCapacity{1}, .memory = MemoryCapacity{0}},
         Weight{0.5},
+        Weight{0.5},
         PaymentConfig{.alphaBar = Coefficient{1.0}, .bidStep = Coefficient{0.1}}};
 }
 

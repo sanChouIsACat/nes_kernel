@@ -16,9 +16,13 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <cstdint>
 #include <optional>
+#include <queue>
 #include <span>
+#include <unordered_map>
 #include <utility>
+#include <vector>
 
 namespace NES
 {
@@ -95,6 +99,16 @@ void NodeTopology::addNode(PlacementNode node)
 
 void NodeTopology::addLink(PlacementLink link)
 {
+    auto& downstream = downstreamNeighbours[link.from];
+    if (std::ranges::find(downstream, link.to) == downstream.end())
+    {
+        downstream.push_back(link.to);
+    }
+    auto& upstream = upstreamNeighbours[link.to];
+    if (std::ranges::find(upstream, link.from) == upstream.end())
+    {
+        upstream.push_back(link.from);
+    }
     bandwidth.insert_or_assign(LinkKey{link.from, link.to}, link.bandwidth);
     linkList.push_back(std::move(link));
 }
@@ -131,6 +145,98 @@ Bandwidth NodeTopology::bandwidthOf(Host from, Host to) const
         return it->second;
     }
     return Bandwidth{0};
+}
+
+std::vector<Host> NodeTopology::downstreamOf(const Host& host) const
+{
+    const auto it = downstreamNeighbours.find(host);
+    if (it == downstreamNeighbours.end())
+    {
+        return {};
+    }
+    auto neighbours = it->second;
+    std::ranges::sort(neighbours);
+    const auto duplicateRange = std::ranges::unique(neighbours);
+    neighbours.erase(duplicateRange.begin(), duplicateRange.end());
+    return neighbours;
+}
+
+std::vector<Host> NodeTopology::upstreamOf(const Host& host) const
+{
+    const auto it = upstreamNeighbours.find(host);
+    if (it == upstreamNeighbours.end())
+    {
+        return {};
+    }
+    auto neighbours = it->second;
+    std::ranges::sort(neighbours);
+    const auto duplicateRange = std::ranges::unique(neighbours);
+    neighbours.erase(duplicateRange.begin(), duplicateRange.end());
+    return neighbours;
+}
+
+bool NodeTopology::hasPath(const Host& from, const Host& target) const
+{
+    return hopDistance(from, target).has_value();
+}
+
+std::optional<uint32_t> NodeTopology::hopDistance(const Host& from, const Host& target) const
+{
+    if (!contains(from) || !contains(target))
+    {
+        return std::nullopt;
+    }
+    if (from == target)
+    {
+        return uint32_t{0};
+    }
+
+    std::unordered_map<Host, uint32_t> distance;
+    std::queue<Host> queue;
+    distance.emplace(from, 0);
+    queue.push(from);
+    while (!queue.empty())
+    {
+        const auto current = queue.front();
+        queue.pop();
+        const auto nextDistance = distance.at(current) + 1;
+        const auto it = downstreamNeighbours.find(current);
+        if (it == downstreamNeighbours.end())
+        {
+            continue;
+        }
+        for (const auto& next : it->second)
+        {
+            if (!contains(next))
+            {
+                continue;
+            }
+            if (next == target)
+            {
+                return nextDistance;
+            }
+            if (distance.contains(next))
+            {
+                continue;
+            }
+            distance.emplace(next, nextDistance);
+            queue.push(next);
+        }
+    }
+    return std::nullopt;
+}
+
+bool NodeTopology::topologicallyEquivalent(const Host& lhs, const Host& rhs) const
+{
+    if (!contains(lhs) || !contains(rhs))
+    {
+        return false;
+    }
+    if (lhs == rhs)
+    {
+        return true;
+    }
+    return downstreamOf(lhs) == downstreamOf(rhs) && upstreamOf(lhs) == upstreamOf(rhs);
 }
 
 void OperatorPlacement::assign(OperatorId id, Host host)

@@ -19,12 +19,14 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <limits>
 #include <map>
 #include <optional>
 #include <ranges>
 #include <span>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -60,11 +62,15 @@ struct NodeState
     MemoryCapacity usedMemory{0};
 };
 
-/// A positive-delta migration candidate for one temporary worker.
-struct ScoredOperator
+/// One atomic placement unit: either the singleton {o} or the whole preimage P^{-1}(n_j) of a stable node that is
+/// topologically equivalent to the temporary node. A unit is claimed or rejected as a whole.
+using PlacementUnit = std::vector<OperatorId>;
+
+/// A positive-delta unit candidate for one temporary worker.
+struct ScoredUnit
 {
     PlacementScore score;
-    OperatorId operatorId;
+    PlacementUnit operators;
 };
 
 /// Maps the existing Capacity variant to a comparable count; Unlimited becomes size_t::max().
@@ -118,8 +124,9 @@ void release(NodeState& node, ComputeCapacity compute, MemoryCapacity memory)
 /// The paper's two-phase placement, operating only on PlacementInput.
 ///
 /// Phase 1 is placeBaseline(): Alg. 1, stable workers only, reverse topological order, greedy by W with backtracking.
-/// Phase 2 is runMGPA(): Alg. 2, every temporary worker in a fixed order, eligibility + positive-delta selection.
-/// W is evaluate(); eligibility is eligible(); capacity is checked by fits().
+/// Phase 2 is runMGPA(): Alg. 2, every temporary worker in a fixed order, atomic unit eligibility plus a knapsack over
+/// those units. W is evaluate(), eligibility is eligibleUnits(), reachability is NodeTopology::hasPath(), and capacity
+/// is checked by fits().
 ///
 /// The class owns only the mutable capacity state and the derived ordering; it never touches NES plans or catalogs.
 class PlacementProblem
@@ -140,13 +147,6 @@ public:
                     .usedCount = 0,
                     .usedCompute = ComputeCapacity{0},
                     .usedMemory = MemoryCapacity{0}});
-        }
-        for (const auto& link : input.nodes.links())
-        {
-            if (link.bandwidth > maxBandwidth)
-            {
-                maxBandwidth = link.bandwidth;
-            }
         }
         order = reverseTopologicalOrder();
     }
@@ -185,7 +185,6 @@ private:
 
     const PlacementInput& input;
     PlacementPhaseObserver* observer;
-    Bandwidth maxBandwidth{0};
     std::unordered_map<Host, NodeState> nodes;
     std::vector<OperatorId> order;
 
@@ -229,26 +228,27 @@ private:
         return topological;
     }
 
-    /// The paper's g(n, n'): 1 on the same worker, otherwise B(n, n') / Bmax. Missing link or no bandwidth -> 0.
+    /// The paper2 locality weight: gamma^d(n,n'), 1 on the same worker, 0 when n' is unreachable from n. d is the
+    /// shortest directed hop count, so a longer forwarding path never scores better than a shorter one.
     [[nodiscard]] Weight localityWeight(const Host& from, const Host& to) const
     {
         if (from == to)
         {
             return Weight{1.0};
         }
-        if (maxBandwidth.getRawValue() == 0)
+        const auto distance = input.nodes.hopDistance(from, to);
+        if (!distance.has_value())
         {
             return Weight{0.0};
         }
-        return Weight{
-            static_cast<double>(input.nodes.bandwidthOf(from, to).getRawValue()) / static_cast<double>(maxBandwidth.getRawValue())};
+        return Weight{std::pow(input.hopDecay.getRawValue(), static_cast<double>(*distance))};
     }
 
-    /// The paper's placement evaluation:
-    ///   W(o, n) = beta * sum_{n'} g(n, n') / (k_{o,n'} + 1) - (1 - beta) * F_o(o) * c_n
+    /// The paper2 placement evaluation:
+    ///   W(o, n) = beta * sum_{n'} gamma^d(n,n') / (k_{o,n'} + 1) - (1 - beta) * F_o(o) * c_n
     /// where n' ranges over the distinct workers of o's consumers and k_{o,n'} is how many consumers sit on n'. The
-    /// denominator models the bandwidth shared by those consumers. F_o is uniform (input.demand.compute) and c_n is
-    /// the worker's energy coefficient. The evaluation uses the current placement, so it also serves as the basis of
+    /// denominator models the shared locality weight of those consumers. F_o is uniform (input.demand.compute) and c_n
+    /// is the worker's energy coefficient. The evaluation uses the current placement, so it also serves as the basis of
     /// a migration delta.
     [[nodiscard]] PlacementScore evaluate(OperatorId id, const Host& node, const OperatorPlacement& placement) const
     {
@@ -276,9 +276,9 @@ private:
         return PlacementScore{input.beta.getRawValue() * locality.getRawValue()} + cost;
     }
 
-    /// Baseline feasibility for the already-placed side: every consumer of `id` must be on `node` or directly
-    /// reachable from it. Producers are not checked here because reverse topological order places them later; the
-    /// final validate() pass checks every edge.
+    /// Baseline feasibility for the already-placed side: every consumer of `id` must be on `node` or reachable from it
+    /// through the topology (L+). Producers are not checked here because reverse topological order places them later;
+    /// the final validate() pass checks every edge.
     [[nodiscard]] bool connects(OperatorId id, const Host& node, const OperatorPlacement& placement) const
     {
         for (const auto consumer : input.operators.consumersOf(id))
@@ -288,7 +288,7 @@ private:
             {
                 continue;
             }
-            if (*consumerNode != node && !input.nodes.hasDirectLink(node, *consumerNode))
+            if (*consumerNode != node && !input.nodes.hasPath(node, *consumerNode))
             {
                 return false;
             }
@@ -296,25 +296,37 @@ private:
         return true;
     }
 
-    /// MGPA eligibility: an operator may claim a temporary worker only if every producer and every consumer is either
-    /// already on that worker or connected by a direct link. Checking both sides keeps the reachability constraint
-    /// intact after the move.
-    [[nodiscard]] bool eligible(OperatorId id, const Host& node, const OperatorPlacement& placement) const
+    /// MGPA eligibility of one atomic placement unit: after moving the whole unit to `node`, every edge that leaves the
+    /// unit must still satisfy reachability. Edges with both endpoints inside the unit stay co-located and need no path.
+    /// Checking both producer and consumer sides keeps the reachability constraint intact after the move.
+    [[nodiscard]] bool eligibleAsUnit(const PlacementUnit& unit, const Host& node, const OperatorPlacement& placement) const
     {
-        for (const auto producer : input.operators.producersOf(id))
+        const std::unordered_set<OperatorId> members(unit.begin(), unit.end());
+        for (const auto id : unit)
         {
-            const auto producerNode = placement.nodeOf(producer).value();
-            if (producerNode != node && !input.nodes.hasDirectLink(producerNode, node))
+            for (const auto producer : input.operators.producersOf(id))
             {
-                return false;
+                if (members.contains(producer))
+                {
+                    continue;
+                }
+                const auto producerNode = placement.at(producer);
+                if (producerNode != node && !input.nodes.hasPath(producerNode, node))
+                {
+                    return false;
+                }
             }
-        }
-        for (const auto consumer : input.operators.consumersOf(id))
-        {
-            const auto consumerNode = placement.nodeOf(consumer).value();
-            if (consumerNode != node && !input.nodes.hasDirectLink(node, consumerNode))
+            for (const auto consumer : input.operators.consumersOf(id))
             {
-                return false;
+                if (members.contains(consumer))
+                {
+                    continue;
+                }
+                const auto consumerNode = placement.at(consumer);
+                if (consumerNode != node && !input.nodes.hasPath(node, consumerNode))
+                {
+                    return false;
+                }
             }
         }
         return true;
@@ -389,15 +401,16 @@ private:
         return false;
     }
 
-    /// Paper Alg. 2: let temporary workers claim operators.
+    /// Paper Alg. 2: let temporary workers claim atomic placement units.
     ///
-    /// Temporary workers are visited in a fixed, host-sorted order. For one worker, eligible operators are those that
-    /// are not pinned, currently on a stable worker, and satisfy eligible(). The migration delta is
-    /// W(o, temporary) - W(o, current), i.e. the paper's Delta; only positive deltas are candidates.
+    /// Temporary workers are visited in a fixed, host-sorted order. For one worker, eligibleUnits() returns the
+    /// disjoint units it may claim: singleton operators and the whole preimage of a topologically equivalent stable
+    /// worker. The migration delta of a unit is the sum of the per-operator deltas W(o, temporary) - W(o, current),
+    /// i.e. the paper's Delta generalized from an operator to a unit. Only positive-delta units are candidates.
     ///
-    /// With one uniform (F_o, M_o) per operator the 2D knapsack becomes a cardinality knapsack: sorting by delta and
-    /// taking the positive prefix while fits() holds is optimal for that capacity. If operator-specific demands are
-    /// added later, replace this prefix with a 2D DP.
+    /// With one uniform (F_o, M_o) per operator a unit's capacity weight is its operator count, so the 2D knapsack
+    /// becomes a 1D 0/1 knapsack over units. This is exact for the uniform demand model and, unlike the old positive
+    /// prefix, it can take a multi-operator bundle only as a whole.
     ///
     /// The delta is evaluated against the placement at the start of this temporary worker. This follows the paper's
     /// myopic Delta and does not re-evaluate the effect on predecessors.
@@ -406,57 +419,196 @@ private:
         return ComputeCapacity{static_cast<uint64_t>(input.demand.compute.getRawValue() * static_cast<uint64_t>(selected.size()))};
     }
 
-    /// Computes the operator set a temporary worker would claim at a given bid. It is the same cardinality-knapsack
-    /// prefix that runMGPA applies, but it does not mutate the placement or the capacity state. The payment integral
-    /// calls it for each hypothetical bid s > alphaHat with the placement from before the worker's move.
-    [[nodiscard]] std::vector<OperatorId>
-    allocate(const Host& temporaryHost, Coefficient temporaryCost, const OperatorPlacement& placement) const
+    /// The paper's Delta over one atomic unit: sum_{o in unit} W(o, temporary) - W(o, current), evaluated against the
+    /// placement from before the temporary worker's move.
+    [[nodiscard]] PlacementScore migrationDelta(
+        const PlacementUnit& unit, const Host& temporaryHost, Coefficient temporaryCost, const OperatorPlacement& placement) const
     {
-        std::vector<ScoredOperator> candidates;
-        for (const auto id : order)
+        PlacementScore delta{0.0};
+        for (const auto id : unit)
         {
-            if (input.operators.isPinned(id))
+            const auto current = placement.at(id);
+            delta += evaluateWithCost(id, temporaryHost, temporaryCost, placement)
+                - evaluateWithCost(id, current, nodes.at(current).cost, placement);
+        }
+        return delta;
+    }
+
+    /// Paper2 eligibility: returns the atomic placement units a temporary worker may claim.
+    ///
+    /// For every stable worker that is topologically equivalent to the temporary worker, the whole preimage
+    /// P^{-1}(n_j) forms one bundle unit; its members are not offered as singletons, so such a stable worker can only
+    /// be taken over as a whole. A bundle that contains a pinned operator is not offered at all, because pinned
+    /// sources/sinks must not move. Every other operator that satisfies the connectivity condition becomes its own
+    /// singleton unit. The returned units are pairwise disjoint.
+    [[nodiscard]] std::vector<PlacementUnit> eligibleUnits(const Host& temporaryHost, const OperatorPlacement& placement) const
+    {
+        std::vector<PlacementUnit> units;
+        std::unordered_set<OperatorId> grouped;
+
+        for (const auto& node : input.nodes.nodes())
+        {
+            if (node.kind != NodeKind::STABLE || !input.nodes.topologicallyEquivalent(temporaryHost, node.host))
             {
                 continue;
             }
-            const auto current = placement.nodeOf(id).value();
+            PlacementUnit bundle;
+            bool containsPinned = false;
+            for (const auto id : order)
+            {
+                const auto current = placement.nodeOf(id);
+                if (!current.has_value() || *current != node.host)
+                {
+                    continue;
+                }
+                if (input.operators.isPinned(id))
+                {
+                    containsPinned = true;
+                    break;
+                }
+                bundle.push_back(id);
+            }
+            if (containsPinned || bundle.empty())
+            {
+                continue;
+            }
+            std::ranges::sort(bundle, [](OperatorId lhs, OperatorId rhs) { return lhs.getRawValue() < rhs.getRawValue(); });
+            if (!eligibleAsUnit(bundle, temporaryHost, placement))
+            {
+                continue;
+            }
+            for (const auto id : bundle)
+            {
+                grouped.insert(id);
+            }
+            units.push_back(std::move(bundle));
+        }
+
+        for (const auto id : order)
+        {
+            if (grouped.contains(id) || input.operators.isPinned(id))
+            {
+                continue;
+            }
+            const auto current = placement.at(id);
             if (nodes.at(current).kind == NodeKind::TEMPORARY)
             {
                 continue;
             }
-            if (!eligible(id, temporaryHost, placement))
+            const PlacementUnit singleton{id};
+            if (eligibleAsUnit(singleton, temporaryHost, placement))
+            {
+                units.push_back(singleton);
+            }
+        }
+
+        std::ranges::sort(
+            units,
+            [](const PlacementUnit& lhs, const PlacementUnit& rhs) { return lhs.front().getRawValue() < rhs.front().getRawValue(); });
+        return units;
+    }
+
+    /// Number of uniform operators the worker can still take, considering all three capacity dimensions. A zero
+    /// compute/memory limit means that dimension is not constrained, exactly as in fits().
+    [[nodiscard]] size_t availableOperatorSlots(const NodeState& node) const
+    {
+        size_t slots = node.maxCount > node.usedCount ? node.maxCount - node.usedCount : 0;
+        const auto computeDemand = input.demand.compute.getRawValue();
+        if (computeDemand > 0 && node.maxCompute.getRawValue() > 0)
+        {
+            const auto remainingCompute = node.maxCompute.getRawValue() > node.usedCompute.getRawValue()
+                ? node.maxCompute.getRawValue() - node.usedCompute.getRawValue()
+                : 0;
+            slots = std::min(slots, static_cast<size_t>(remainingCompute / computeDemand));
+        }
+        const auto memoryDemand = input.demand.memory.getRawValue();
+        if (memoryDemand > 0 && node.maxMemory.getRawValue() > 0)
+        {
+            const auto remainingMemory = node.maxMemory.getRawValue() > node.usedMemory.getRawValue()
+                ? node.maxMemory.getRawValue() - node.usedMemory.getRawValue()
+                : 0;
+            slots = std::min(slots, static_cast<size_t>(remainingMemory / memoryDemand));
+        }
+        return std::min(slots, order.size());
+    }
+
+    /// Computes the operator set a temporary worker would claim at a given bid. It is the same unit knapsack that
+    /// runMGPA applies, but it does not mutate the placement or the capacity state. The payment integral calls it for
+    /// each hypothetical bid s > alphaHat with the placement from before the worker's move.
+    [[nodiscard]] std::vector<OperatorId>
+    allocate(const Host& temporaryHost, Coefficient temporaryCost, const OperatorPlacement& placement) const
+    {
+        const auto capacity = availableOperatorSlots(nodes.at(temporaryHost));
+        if (capacity == 0)
+        {
+            return {};
+        }
+
+        std::vector<ScoredUnit> candidates;
+        for (auto& unit : eligibleUnits(temporaryHost, placement))
+        {
+            const auto delta = migrationDelta(unit, temporaryHost, temporaryCost, placement);
+            if (delta > PlacementScore{0.0})
+            {
+                candidates.push_back(ScoredUnit{.score = delta, .operators = std::move(unit)});
+            }
+        }
+        if (candidates.empty())
+        {
+            return {};
+        }
+
+        /// 0/1 knapsack over units: a bundle of k operators has weight k and is either taken completely or not at all.
+        constexpr auto unreachableScore = -std::numeric_limits<double>::infinity();
+        std::vector<double> best(capacity + 1, unreachableScore);
+        best[0] = 0.0;
+        std::vector<std::vector<uint8_t>> takes(candidates.size(), std::vector<uint8_t>(capacity + 1, 0));
+        for (size_t index = 0; index < candidates.size(); ++index)
+        {
+            const auto weight = candidates[index].operators.size();
+            if (weight > capacity)
             {
                 continue;
             }
-            const auto delta = evaluateWithCost(id, temporaryHost, temporaryCost, placement)
-                - evaluateWithCost(id, current, nodes.at(current).cost, placement);
-            if (delta > PlacementScore{0.0})
+            for (size_t slots = capacity; slots >= weight; --slots)
             {
-                candidates.push_back(ScoredOperator{.score = delta, .operatorId = id});
-            }
-        }
-        std::ranges::sort(
-            candidates,
-            [](const ScoredOperator& lhs, const ScoredOperator& rhs)
-            {
-                if (lhs.score != rhs.score)
+                const auto previous = best[slots - weight];
+                if (previous == unreachableScore)
                 {
-                    return lhs.score > rhs.score;
+                    continue;
                 }
-                return lhs.operatorId.getRawValue() < rhs.operatorId.getRawValue();
-            });
-
-        auto temporaryState = nodes.at(temporaryHost);
-        std::vector<OperatorId> selected;
-        for (const auto& candidate : candidates)
-        {
-            if (!fits(temporaryState, input.demand.compute, input.demand.memory))
-            {
-                break;
+                const auto value = previous + candidates[index].score.getRawValue();
+                if (value > best[slots])
+                {
+                    best[slots] = value;
+                    takes[index][slots] = 1;
+                }
             }
-            selected.push_back(candidate.operatorId);
-            reserve(temporaryState, input.demand.compute, input.demand.memory);
         }
+
+        /// On equal total value prefer fewer occupied slots, which keeps the placement deterministic and leaves room
+        /// for later temporary workers.
+        size_t chosenSlots = 0;
+        for (size_t slots = 1; slots <= capacity; ++slots)
+        {
+            if (best[slots] > best[chosenSlots])
+            {
+                chosenSlots = slots;
+            }
+        }
+
+        std::vector<OperatorId> selected;
+        for (size_t index = candidates.size(); index > 0; --index)
+        {
+            const auto candidateIndex = index - 1;
+            if (takes[candidateIndex][chosenSlots] == 0)
+            {
+                continue;
+            }
+            selected.insert(selected.end(), candidates[candidateIndex].operators.begin(), candidates[candidateIndex].operators.end());
+            chosenSlots -= candidates[candidateIndex].operators.size();
+        }
+        std::ranges::sort(selected, [](OperatorId lhs, OperatorId rhs) { return lhs.getRawValue() < rhs.getRawValue(); });
         return selected;
     }
 
@@ -480,7 +632,7 @@ private:
         {
             /// Iterate the grid {step, 2*step, ...} by index instead of accumulating doubles. Accumulation would
             /// produce values like 0.9999999999999999 for a bid that should be exactly 1.0, which changes whether
-            /// the operator still has a positive delta.
+            /// the unit still has a positive delta.
             const auto firstBid = static_cast<uint64_t>(std::floor(alphaHat.getRawValue() / stepValue)) + 1;
             const auto lastBid = static_cast<uint64_t>(std::floor(input.payment.alphaBar.getRawValue() / stepValue + 1e-12));
             for (auto index = firstBid; index <= lastBid; ++index)
@@ -545,9 +697,9 @@ private:
         report(Metrics::PlacementRecord::Phase::PAYMENT, paymentNs, reruns);
     }
 
-    /// Final safety net: every operator is placed exactly once, every edge is co-located or a direct link, and no
-    /// worker exceeds its count/compute/memory limits. A violation means a bug or an infeasible input, so it is
-    /// reported as a placement failure instead of producing a broken plan.
+    /// Final safety net: every operator is placed exactly once, every edge is co-located or reachable through the
+    /// topology (L+), and no worker exceeds its count/compute/memory limits. A violation means a bug or an infeasible
+    /// input, so it is reported as a placement failure instead of producing a broken plan.
     void validate(const OperatorPlacement& placement, const std::unordered_map<Host, NodeState>& state) const
     {
         if (placement.size() != order.size())
@@ -564,7 +716,7 @@ private:
             for (const auto consumer : input.operators.consumersOf(id))
             {
                 const auto consumerNode = placement.nodeOf(consumer).value();
-                if (*node != consumerNode && !input.nodes.hasDirectLink(*node, consumerNode))
+                if (*node != consumerNode && !input.nodes.hasPath(*node, consumerNode))
                 {
                     throw PlacementFailure(
                         "MGPA placement violates connectivity between operator {} on {} and its consumer {} on {}",
@@ -612,7 +764,7 @@ PlacementResult placeMGPA(const PlacementInput& input, PlacementPhaseObserver* o
 ///   child to the parent; sources/sinks are pinned to their declared host;
 /// - nodes: one PlacementNode per WorkerConfig with the worker's kind, F_n, M_n, alpha and maxOperators;
 /// - links: one direct PlacementLink per declared downstream edge with the catalog bandwidth;
-/// - demand/beta: the optimizer configuration's uniform F_o/M_o and beta.
+/// - demand/beta/hopDecay: the optimizer configuration's uniform F_o/M_o, beta and hop-decay gamma.
 PlacementInput MGPAOperatorPlacer::buildInput(const LogicalPlan& logicalPlan) const
 {
     OperatorGraph graph;
@@ -661,6 +813,7 @@ PlacementInput MGPAOperatorPlacer::buildInput(const LogicalPlan& logicalPlan) co
         std::move(nodeTopology),
         OperatorDemand{.compute = configuration.operatorComputeDemand, .memory = configuration.operatorMemoryDemand},
         configuration.beta,
+        configuration.hopDecay,
         PaymentConfig{.alphaBar = configuration.alphaBar, .bidStep = configuration.bidStep}};
 }
 

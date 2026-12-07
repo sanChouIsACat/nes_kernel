@@ -94,6 +94,25 @@ const ConfigField<Weight> BETA{
     Weight{0.5},
     "0.5"};
 
+const ConfigField<Weight> HOP_DECAY{
+    Identifier::parse("hop_decay"),
+    "Decay factor gamma of the hop-based locality weight gamma^d(n,n'). Must be in (0, 1].",
+    [](const ConfigLiteral& literal)
+    {
+        return tryGetDoubleOrInt(literal, expectedType<double>())
+            .and_then(
+                [](double value) -> std::expected<Weight, Exception>
+                {
+                    if (value <= 0.0 || value > 1.0)
+                    {
+                        return std::unexpected{InvalidConfigParameter("hop_decay must be in (0, 1]: {}", value)};
+                    }
+                    return Weight{value};
+                });
+    },
+    Weight{0.5},
+    "0.5"};
+
 const ConfigField<ComputeCapacity> OPERATOR_COMPUTE_DEMAND{
     Identifier::parse("operator_compute_demand"),
     "Uniform compute demand F_o of every operator.",
@@ -166,6 +185,7 @@ Schema<QualifiedErasedConfigField, Ordered> QueryOptimizerConfiguration::getConf
         JOIN_STRATEGY,
         PLACEMENT_STRATEGY,
         BETA,
+        HOP_DECAY,
         OPERATOR_COMPUTE_DEMAND,
         OPERATOR_MEMORY_DEMAND,
         ALPHA_BAR,
@@ -180,6 +200,7 @@ QueryOptimizerConfiguration QueryOptimizerConfiguration::fromConfig(const Instan
         config.get(JOIN_STRATEGY),
         config.get(PLACEMENT_STRATEGY),
         config.get(BETA),
+        config.get(HOP_DECAY),
         config.get(OPERATOR_COMPUTE_DEMAND),
         config.get(OPERATOR_MEMORY_DEMAND),
         config.get(ALPHA_BAR),

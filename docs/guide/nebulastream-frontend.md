@@ -425,11 +425,18 @@ optimizer:
   operator_compute_demand: 1 # F_o, uniform over all operators
   operator_memory_demand: 0  # M_o, zero means no memory constraint
   beta: 0.5                  # locality vs. compute cost, in [0, 1]
+  hop_decay: 0.5             # gamma in gamma^d(n, n'), in (0, 1]
   alpha_bar: 1.0             # upper bound of the critical-value bid grid
   bid_step: 0.1              # grid step; must be positive
 ```
 
-With `placement_strategy: MGPA`, the optimizer computes each temporary worker's critical-value payment `t_i` and the
+With `placement_strategy: MGPA`, locality is measured purely in topology hops: an operator scores
+`gamma^d(n, n')` against each distinct consumer worker, where `d(n, n')` is the shortest directed hop count.
+Reachability uses the transitive closure of the declared `downstream` edges, so an operator may be placed several
+hops away; `QueryDecomposer` inserts the corresponding network operators along the path. `hop_decay = 1` disables the
+decay and treats every reachable worker as equally local.
+
+The optimizer computes each temporary worker's critical-value payment `t_i` and the
 per-compute-unit reward `r_i = t_i / X_i`. After a query has started successfully, the frontend sends one
 `NotifyPayment` RPC per temporary worker with the query ID, `t_i`, `r_i`, and the allocated compute `X_i`. The worker
 currently only logs and acknowledges this notification; acting on it is left to a later step. Stable workers are not

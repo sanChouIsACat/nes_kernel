@@ -28,21 +28,25 @@ namespace NES
 /// MGPA placement.
 ///
 /// The algorithm is the pure function below. Its complete input is PlacementInput: the logical operator DAG
-/// (OperatorGraph), the physical topology with its direct links and bandwidth (NodeTopology), the uniform operator
-/// demand (OperatorDemand) and beta. Its complete output is the paper's P: O -> N mapping (OperatorPlacement).
+/// (OperatorGraph), the physical topology with its direct links (NodeTopology), the uniform operator demand
+/// (OperatorDemand), beta and the hop-decay gamma. Its complete output is the paper's P: O -> N mapping
+/// (OperatorPlacement).
 ///
 /// It has two phases:
 ///  1. Baseline (paper Alg. 1): place operators on STABLE workers only, in reverse topological order, greedily by
-///     the placement evaluation W, with backtracking when capacity or direct-link connectivity cannot be satisfied.
-///     Sources and sinks are pinned and never consume capacity.
+///     the placement evaluation W, with backtracking when capacity or reachability cannot be satisfied. Sources and
+///     sinks are pinned and never consume capacity.
 ///  2. MGPA (paper Alg. 2): visit TEMPORARY workers in a fixed order. For each temporary worker, compute the eligible
-///     operators, compute their migration delta, and take the positive-delta prefix that still fits the worker. With
-///     one uniform demand per operator the paper's 2D knapsack degenerates to this cardinality knapsack.
+///     placement units (singleton operators and the whole preimage of a topologically equivalent stable worker),
+///     compute each unit's migration delta, and solve the 0/1 knapsack over those atomic units.
 ///
 /// The algorithm is deterministic: reverse topological order, temporary workers sorted by host, candidate workers
-/// sorted by W with a host tie-break, and candidate operators sorted by delta with an operator-id tie-break.
+/// sorted by W with a host tie-break, eligible units sorted by their first operator, and the knapsack preferring
+/// fewer occupied slots on equal value.
 ///
-/// Scope notes: only direct links are used (no multi-hop forwarding), the delta is evaluated against the current
+/// Scope notes: W uses beta * sum gamma^d(n,n') / (k + 1) minus the compute cost, i.e. locality is purely hop-based.
+/// Reachability is the paper2 transitive closure L+, so a unit may be placed several hops away; QueryDecomposer turns
+/// such an edge into the corresponding chain of network operators. The delta is evaluated against the current
 /// placement exactly as in the paper (a myopic approximation), and payment/alpha reporting are outside this function.
 [[nodiscard]] PlacementResult placeMGPA(const PlacementInput& input, PlacementPhaseObserver* observer = nullptr);
 

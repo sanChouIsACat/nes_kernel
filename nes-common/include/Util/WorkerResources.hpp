@@ -126,7 +126,7 @@ private:
 /// alpha: per-unit energy/cost coefficient of a TEMPORARY worker.
 using Coefficient = StrongDoubleType<struct Coefficient_>;
 
-/// A value in [0, 1], used for beta and for the normalized locality weight g.
+/// A value in [0, 1], used for beta and for the hop-decay gamma.
 using Weight = StrongDoubleType<struct Weight_>;
 
 /// The value of the placement evaluation W and of a migration delta.
