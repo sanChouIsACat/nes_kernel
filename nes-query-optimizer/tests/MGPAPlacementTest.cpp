@@ -829,3 +829,47 @@ TEST_F(MGPAPlacementTest, ThrowsWhenBaselineHasNoCapacity)
 }
 
 }
+
+namespace NES
+{
+/// Two pinned sources on different chargers feed one join. The join must go to a common downstream worker (edge or
+/// cloud); placing it on one source's charger would make the other source's stream unreachable.
+TEST_F(MGPAPlacementTest, JoinOfTwoPinnedSourcesOnDifferentWorkersUsesACommonDownstreamNode)
+{
+    const Host charger1("charger-1");
+    const Host charger2("charger-2");
+    const Host edge("edge-1");
+    const Host cloud("cloud-1");
+
+    NodeTopology topology;
+    topology.addNode(stableNode(charger1, Coefficient{1.0}));
+    topology.addNode(stableNode(charger2, Coefficient{1.0}));
+    topology.addNode(stableNode(edge, Coefficient{1.0}));
+    topology.addNode(stableNode(cloud, Coefficient{1.0}));
+    link(topology, charger1, edge, Bandwidth{100});
+    link(topology, charger2, edge, Bandwidth{100});
+    link(topology, edge, cloud, Bandwidth{100});
+
+    const OperatorId source1{101};
+    const OperatorId source2{102};
+    const OperatorId join{103};
+    const OperatorId sink{104};
+    OperatorGraph graph;
+    for (const auto id : {source1, source2, join, sink})
+    {
+        graph.addOperator(id);
+    }
+    graph.addEdge(PlacementEdge{.producer = source1, .consumer = join});
+    graph.addEdge(PlacementEdge{.producer = source2, .consumer = join});
+    graph.addEdge(PlacementEdge{.producer = join, .consumer = sink});
+    graph.pin(source1, charger1);
+    graph.pin(source2, charger2);
+    graph.pin(sink, cloud);
+
+    const auto placement = placeOnly(makeInput(graph, std::move(topology), ComputeCapacity{1}, MemoryCapacity{0}, Weight{1.0}));
+    EXPECT_EQ(placement.at(source1), charger1);
+    EXPECT_EQ(placement.at(source2), charger2);
+    EXPECT_EQ(placement.at(sink), cloud);
+    EXPECT_TRUE(placement.at(join) == edge || placement.at(join) == cloud);
+}
+}

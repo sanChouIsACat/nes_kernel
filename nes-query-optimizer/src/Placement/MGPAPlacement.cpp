@@ -351,6 +351,13 @@ private:
             {
                 return false;
             }
+            /// Pinned operators are not moved, but their consumers are already placed (reverse topological order).
+            /// Reject the pinned host if the consumer is not reachable from it; otherwise the final validation would
+            /// fail with no way to backtrack the consumer.
+            if (!connects(id, *pinnedHost, placement))
+            {
+                return false;
+            }
             placement.assign(id, *pinnedHost);
             if (placeBaseline(index + 1, placement, state))
             {
