@@ -730,8 +730,10 @@ TEST_F(MGPAPlacementTest, PaymentForOneClaimedOperator)
     const auto& payment = result.payments.payments().front();
     EXPECT_EQ(payment.worker, temporaryB);
     EXPECT_EQ(payment.allocatedCompute, ComputeCapacity{1});
-    EXPECT_NEAR(payment.total.getRawValue(), 0.7, 1e-9);
-    EXPECT_NEAR(payment.unit.getRawValue(), 0.7, 1e-9);
+    // W is normalized by L_max=|E| and C_max=sum F_o*max c_n, so this unit is 0.6 rather than
+    // the unnormalized 0.7 of the old objective.
+    EXPECT_NEAR(payment.total.getRawValue(), 0.6, 1e-9);
+    EXPECT_NEAR(payment.unit.getRawValue(), 0.6, 1e-9);
 }
 
 /// If the temporary worker claims nothing, its payment is zero and the ledger still records it for transparency.

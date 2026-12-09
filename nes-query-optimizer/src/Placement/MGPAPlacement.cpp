@@ -149,6 +149,23 @@ public:
                     .usedMemory = MemoryCapacity{0}});
         }
         order = reverseTopologicalOrder();
+
+        // Natural upper bounds for the two terms of W. L_max is the number of data-flow edges:
+        // every edge contributes at most 1/(k+1) <= 1 to the locality sum. C_max is the sum over
+        // operators of F_o(o) * max_n c_n; every actual placement is bounded by it. The payment
+        // integral also evaluates hypothetical bids up to alpha_bar, so include alpha_bar in the
+        // cost bound as well.
+        double maximumCost = 0.0;
+        for (const auto& node : input.nodes.nodes())
+        {
+            maximumCost = std::max(maximumCost, node.energyCoefficient.getRawValue());
+        }
+        maximumCost = std::max(maximumCost, input.payment.alphaBar.getRawValue());
+        for (const auto id : order)
+        {
+            localityBound += static_cast<double>(input.operators.consumersOf(id).size());
+            costBound += static_cast<double>(input.demand.compute.getRawValue()) * maximumCost;
+        }
     }
 
     /// Runs baseline then MGPA and returns the final mapping. Throws PlacementFailure if the input is infeasible or
@@ -187,6 +204,8 @@ private:
     PlacementPhaseObserver* observer;
     std::unordered_map<Host, NodeState> nodes;
     std::vector<OperatorId> order;
+    double localityBound{0.0};
+    double costBound{0.0};
 
     /// Kahn's algorithm over producer -> consumer edges, reversed to sink-first order. The baseline needs every
     /// consumer placed before its producers so that W and connectivity can be evaluated. Building the order here
@@ -271,9 +290,16 @@ private:
         {
             locality += localityWeight(node, target) / static_cast<double>(count + 1);
         }
-        const auto cost = PlacementScore{
-            -(1.0 - input.beta.getRawValue()) * static_cast<double>(input.demand.compute.getRawValue()) * nodeCost.getRawValue()};
-        return PlacementScore{input.beta.getRawValue() * locality.getRawValue()} + cost;
+        // Normalize both terms with their natural upper bounds. Without this the locality and
+        // cost terms have different scales and beta does not express a meaningful tradeoff.
+        const auto localityTerm = localityBound > 0.0
+            ? input.beta.getRawValue() * locality.getRawValue() / localityBound
+            : 0.0;
+        const auto costTerm = costBound > 0.0
+            ? (1.0 - input.beta.getRawValue()) * static_cast<double>(input.demand.compute.getRawValue()) * nodeCost.getRawValue()
+                / costBound
+            : 0.0;
+        return PlacementScore{localityTerm - costTerm};
     }
 
     /// Baseline feasibility for the already-placed side: every consumer of `id` must be on `node` or reachable from it
