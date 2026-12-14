@@ -3,8 +3,11 @@ description: |
   This workflow sends a reminder to the team to keep the sprint board up-to-date.
   It is triggered every tuesday at 10:00 UTC.
 on:
-  schedule:
-    - cron: '0 10 * * 2'
+  # Schedule disabled in this copy: needs NebulaStream's self-hosted runners and
+  # the org-internal Zulip bot secret.
+  # schedule:
+  #   - cron: '0 10 * * 2'
+  workflow_dispatch:
 jobs:
   send-zulip:
     runs-on: [ self-hosted ]

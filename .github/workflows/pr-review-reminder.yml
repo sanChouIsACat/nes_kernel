@@ -5,8 +5,11 @@ description: |
   The message is sent into a topic of the NebulaStream Zulip organization.
 
 on: 
-    schedule:
-        - cron: '0 7 * * 1-5'
+    # Schedule disabled in this copy: the reminder posts to NebulaStream's Zulip
+    # with an org-internal bot secret that does not exist here.
+    # schedule:
+    #     - cron: '0 7 * * 1-5'
+    workflow_dispatch:
 jobs:
     remind-to-review:
         runs-on: ubuntu-latest

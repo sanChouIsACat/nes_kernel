@@ -1,8 +1,12 @@
 name: Mark stale issues and pull requests
 
 on:
-  schedule:
-  - cron: '37 17 * * *'
+  # Schedule disabled in this copy: the job is pinned to NebulaStream's
+  # self-hosted runner labels, which are not registered here, so it only ever
+  # queues and then gets cancelled.
+  # schedule:
+  # - cron: '37 17 * * *'
+  workflow_dispatch:
 
 jobs:
   stale:

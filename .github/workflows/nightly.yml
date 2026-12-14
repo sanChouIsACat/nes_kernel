@@ -12,8 +12,11 @@ on:
         required: false
         default: 'main'
         description: "which branch/head_sha to use for running the nightly job"
-  schedule:
-    - cron: '30 2 * * *' # gets executed every night at 4:30 AM CEST
+  # Schedule disabled in this copy: the nightly needs NebulaStream's self-hosted
+  # runners, org secrets and Docker Hub images, none of which exist here. Run it
+  # manually from the Actions tab instead.
+  # schedule:
+  #   - cron: '30 2 * * *' # gets executed every night at 4:30 AM CEST
 
 jobs:
   fetch-current-main-commit:
